@@ -6,6 +6,14 @@
   const SETTINGS_KEY = "avtraRbdSettings";
   const RATE_CACHE_KEY = "usdRateCache";
 
+  function isContextValid() {
+    try {
+      return !!(typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id);
+    } catch (_e) {
+      return false;
+    }
+  }
+
   function postToMain(payload) {
     window.postMessage(
       {
@@ -19,9 +27,13 @@
 
   function fetchUsdRateFromBg() {
     return new Promise((resolve) => {
+      if (!isContextValid()) {
+        resolve(null);
+        return;
+      }
       try {
         chrome.runtime.sendMessage({ type: "GET_USD_RATE" }, (resp) => {
-          if (chrome.runtime.lastError || !resp || !resp.ok) {
+          if (!isContextValid() || chrome.runtime.lastError || !resp || !resp.ok) {
             resolve(null);
             return;
           }
@@ -34,13 +46,13 @@
   }
 
   async function readFullState(forceBgRate) {
+    if (!isContextValid()) return { settings: null, rateInfo: null };
     const stored = await chrome.storage.local.get([SETTINGS_KEY, RATE_CACHE_KEY]);
     let rateInfo = stored[RATE_CACHE_KEY] || null;
     if (forceBgRate || !rateInfo) {
       const fresh = await fetchUsdRateFromBg();
       if (fresh) rateInfo = fresh;
     } else {
-      // Trigger non-blocking background refresh check if stale
       fetchUsdRateFromBg();
     }
     return {
@@ -50,10 +62,12 @@
   }
 
   async function applySettingsPatch(patchPayload) {
+    if (!isContextValid()) return {};
     const stored = await chrome.storage.local.get(SETTINGS_KEY);
-    const current = (stored && stored[SETTINGS_KEY] && typeof stored[SETTINGS_KEY] === "object")
-      ? stored[SETTINGS_KEY]
-      : {};
+    const current =
+      stored && stored[SETTINGS_KEY] && typeof stored[SETTINGS_KEY] === "object"
+        ? stored[SETTINGS_KEY]
+        : {};
     const next = { ...current };
 
     if (patchPayload && patchPayload.fields && typeof patchPayload.fields === "object") {
@@ -69,9 +83,8 @@
 
     if (patchPayload && patchPayload.routeTax && patchPayload.routeTax.route) {
       const route = String(patchPayload.routeTax.route).toUpperCase().trim();
-      const routeTaxes = (next.routeTaxes && typeof next.routeTaxes === "object")
-        ? { ...next.routeTaxes }
-        : {};
+      const routeTaxes =
+        next.routeTaxes && typeof next.routeTaxes === "object" ? { ...next.routeTaxes } : {};
       if (patchPayload.routeTax.remove) {
         delete routeTaxes[route];
       } else {
@@ -91,6 +104,7 @@
     if (event.source !== window) return;
     const msg = event.data;
     if (!msg || msg.__avtraNs !== BRIDGE_NS || msg.dir !== "MAIN_TO_ISO") return;
+    if (!isContextValid()) return;
 
     const reqId = msg.reqId || null;
     try {
@@ -105,6 +119,7 @@
         postToMain({ reqId, action: "GET_USD_RATE_RES", ok: true, data: { rateInfo } });
       }
     } catch (err) {
+      if (!isContextValid()) return;
       postToMain({
         reqId,
         action: "ERROR",
@@ -114,20 +129,26 @@
     }
   });
 
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== "local") return;
-    const update = {};
-    let hasRelevant = false;
-    if (changes[SETTINGS_KEY]) {
-      update.settings = changes[SETTINGS_KEY].newValue || {};
-      hasRelevant = true;
+  if (isContextValid()) {
+    try {
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (!isContextValid() || area !== "local") return;
+        const update = {};
+        let hasRelevant = false;
+        if (changes[SETTINGS_KEY]) {
+          update.settings = changes[SETTINGS_KEY].newValue || {};
+          hasRelevant = true;
+        }
+        if (changes[RATE_CACHE_KEY]) {
+          update.rateInfo = changes[RATE_CACHE_KEY].newValue || null;
+          hasRelevant = true;
+        }
+        if (hasRelevant) {
+          postToMain({ action: "STORAGE_CHANGED", ok: true, data: update });
+        }
+      });
+    } catch (_e) {
+      // ignore invalidated context
     }
-    if (changes[RATE_CACHE_KEY]) {
-      update.rateInfo = changes[RATE_CACHE_KEY].newValue || null;
-      hasRelevant = true;
-    }
-    if (hasRelevant) {
-      postToMain({ action: "STORAGE_CHANGED", ok: true, data: update });
-    }
-  });
+  }
 })();

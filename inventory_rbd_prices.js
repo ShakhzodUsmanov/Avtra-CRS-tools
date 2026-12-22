@@ -14,31 +14,54 @@
   const origXhrSend = XMLHttpRequest.prototype.send;
 
   const DEFAULT_SETTINGS = {
+    // 4 independent top-level module switches
     enableRevenueUsd: true,
+    enableInventoryLayout: true,
+    enableRbdPrices: true,
+    enableSalesGraph: true,
+
+    // Legacy aliases kept synced for backwards compatibility
     enableRbdWidget: true,
+    fullscreenMode: true,
+
+    // RBD module preferences
     owrtFilter: "OW", // "OW" | "RT" | "BOTH"
     brandFilter: "ALL", // "ALL" | "base" | "optimal" | "comfort" | "other"
     excludeRestricted: true,
     onlyValidDates: true,
     showUzs: false,
-    fullscreenMode: true,
     dockCollapsed: false,
     matrixOpen: false,
     onlyOpenInMatrix: false,
     defaultTaxes: { ow: 0, rt: 0 },
     routeTaxes: {},
+
+    // Sales Graph (Network -> Rate of Seat Sale) preferences
+    salesGraphCollapsed: false,
+    salesRangeDays: 30, // 14 | 30 | 60 | 90
+    salesGroupBy: "cabin", // "cabin" | "channel" | "cumulative"
+    salesStatusFilter: "ACTIVE", // "ACTIVE" | "CONFIRMED" | "ALL"
   };
+
+  const SERIES_COLORS = [
+    "#2176bd",
+    "#e67e22",
+    "#27ae60",
+    "#8e44ad",
+    "#c0392b",
+    "#16a085",
+  ];
 
   const state = {
     settings: loadLocalFallbackSettings(),
-    cbuRate: null, // { rate, date, fetchedAt }
+    cbuRate: null,
     flightId: null,
     airlineId: null,
     latestRequestedFlightId: null,
     lastAllocUrl: null,
-    allocation: null, // getInvAllocationData result
+    allocation: null,
     dataSource: "none",
-    faresBySeg: null, // faredetail result
+    faresBySeg: null,
     fetchedTaxesBySeg: {},
     selectedSegment: "",
     matrixSearch: "",
@@ -47,13 +70,26 @@
     detectedColReason: "not-scanned",
     loadingFares: false,
     lastFareError: null,
+
+    // Sales Graph state (FLABookingSummary/loadGraph)
+    salesFlightId: null,
+    salesStartStr: "", // "DD/MM/YYYY"
+    salesEndStr: "",   // "DD/MM/YYYY"
+    salesCustomDatesFlightId: null,
+    salesTuples: null,
+    loadingSales: false,
+    lastSalesError: null,
+    lastSalesModel: null,
+
     bridgeReady: false,
     recentRequests: [],
     jqHookAttached: false,
   };
 
-  const fareCache = new Map(); // flightId -> { ts, result }
-  const inFlightFareRequests = new Map(); // flightId -> Promise
+  const fareCache = new Map();
+  const inFlightFareRequests = new Map();
+  const salesGraphCache = new Map(); // "fid|start|end" -> { ts, tuples }
+  const inFlightSalesRequests = new Map();
   const pendingBridgeReqs = new Map();
   let bridgeReqSeq = 0;
 
@@ -65,6 +101,7 @@
   const ui = {
     dock: null,
     miniBtn: null,
+    salesCard: null,
     tooltip: null,
     flightBadge: null,
     minOpenPill: null,
@@ -88,7 +125,33 @@
     matrixMeta: null,
     matrixHeadRow: null,
     matrixBody: null,
+
+    // Sales Graph refs
+    salesTitle: null,
+    salesKpis: null,
+    salesGroupSelect: null,
+    salesStatusSelect: null,
+    salesRangeBtns: [],
+    salesFromInput: null,
+    salesToInput: null,
+    salesRefreshBtn: null,
+    salesCollapseBtn: null,
+    salesBody: null,
+    salesChartWrap: null,
+    salesLegend: null,
   };
+
+  function isLayoutEnabled() {
+    return state.settings.enableInventoryLayout !== false;
+  }
+
+  function isRbdPricesEnabled() {
+    return state.settings.enableRbdPrices !== false;
+  }
+
+  function isSalesGraphEnabled() {
+    return state.settings.enableSalesGraph !== false;
+  }
 
   /* ========================================================================
    * 1. EARLY NETWORK INTERCEPTION (XHR + fetch + jQuery + Payload Sniffing)
@@ -104,9 +167,7 @@
       status: status || 0,
       flightID: params && params.flightID ? String(params.flightID) : null,
     });
-    if (state.recentRequests.length > 20) {
-      state.recentRequests.shift();
-    }
+    if (state.recentRequests.length > 20) state.recentRequests.shift();
   }
 
   function extractParamsFromUrlAndBody(urlStr, body) {
@@ -156,18 +217,23 @@
     return params;
   }
 
-  // Matches both relative ("invAlloc/getInvAllocationData") and absolute ("/admin/invAlloc/...") URLs
   function classifyEndpoint(urlStr) {
     if (!urlStr) return null;
     const clean = String(urlStr).split(/[?#;]/)[0];
     if (/(?:^|\/)getInvAllocationData\/?$/i.test(clean)) return "ALLOC";
     if (/(?:^|\/)faredetail\/?$/i.test(clean)) return "FARES";
+    if (/(?:^|\/)FLABookingSummary\/loadGraph\/?$/i.test(clean)) return "SALES";
     return null;
   }
 
-  // Inspects JSON payload shape so even differently named refresh/save endpoints are captured
   function inspectAndIngestPayload(json, urlStr, reqParams, sourceTag) {
     if (!json || typeof json !== "object") return false;
+
+    if (classifyEndpoint(urlStr) === "SALES" && Array.isArray(json.result)) {
+      handleSalesGraphPayload(json, reqParams);
+      return true;
+    }
+
     const res = json.result && typeof json.result === "object" ? json.result : json;
 
     if (res && res.invFltSegCabinClasses && (res.flightID || (reqParams && reqParams.flightID))) {
@@ -200,11 +266,45 @@
         const marker = new Promise((resolve) => setTimeout(resolve, 5000));
         inFlightFareRequests.set(fid, marker);
         setTimeout(() => {
-          if (inFlightFareRequests.get(fid) === marker) {
-            inFlightFareRequests.delete(fid);
-          }
+          if (inFlightFareRequests.get(fid) === marker) inFlightFareRequests.delete(fid);
         }, 5000);
       }
+    }
+  }
+
+  function onFlightIdentified(fid, airlineId, depDateStr) {
+    const flightChanged = state.flightId !== fid;
+    state.flightId = fid;
+    if (airlineId) state.airlineId = String(airlineId);
+
+    if (flightChanged) {
+      // Reset fares to cache or null
+      const cachedFares = fareCache.get(fid);
+      state.faresBySeg =
+        cachedFares && Date.now() - cachedFares.ts < 120000 ? cachedFares.result : null;
+
+      // Reset default sales graph window for this flight
+      state.salesCustomDatesFlightId = null;
+      applyDefaultSalesDateWindow(depDateStr);
+      state.salesTuples = null;
+      state.lastSalesError = null;
+    } else if (!state.salesStartStr || !state.salesEndStr) {
+      applyDefaultSalesDateWindow(depDateStr);
+    }
+
+    // Trigger RBD fares fetch ONLY if RBD Prices module is enabled
+    if (isRbdPricesEnabled()) {
+      setTimeout(() => {
+        if (state.flightId !== fid || !isRbdPricesEnabled()) return;
+        if (!state.faresBySeg && !inFlightFareRequests.has(fid)) {
+          fetchFareDetailFallback(fid, state.airlineId || "26", false);
+        }
+      }, 160);
+    }
+
+    // Trigger Sales Graph fetch ONLY if Sales Graph module is enabled
+    if (isSalesGraphEnabled()) {
+      ensureSalesGraphLoaded(fid, false);
     }
   }
 
@@ -222,9 +322,6 @@
       return;
     }
 
-    const flightChanged = state.flightId !== fid;
-    state.flightId = fid;
-    state.airlineId = String(res.flightOwnedBy || state.airlineId || "26");
     state.allocation = res;
     state.dataSource = sourceTag || "network";
     state.lastFareError = null;
@@ -240,39 +337,18 @@
       state.selectedSegment = segMap[defaultRoute] ? defaultRoute : segKeys[0] || defaultRoute;
     }
 
-    if (flightChanged) {
-      const cached = fareCache.get(fid);
-      if (cached && Date.now() - cached.ts < 120000) {
-        state.faresBySeg = cached.result;
-      } else {
-        state.faresBySeg = null;
-      }
-    }
-
+    onFlightIdentified(fid, res.flightOwnedBy || state.airlineId || "26", res.depDateStr);
     scheduleRender(25);
-
-    setTimeout(() => {
-      if (state.flightId !== fid) return;
-      if (!state.faresBySeg && !inFlightFareRequests.has(fid)) {
-        fetchFareDetailFallback(fid, state.airlineId, false);
-      }
-    }, 180);
-
     triggerTaxesAdapter(res, state.selectedSegment);
   }
 
   function handleFareDetailPayload(json, reqParams) {
     const reqFid = reqParams && reqParams.flightID ? String(reqParams.flightID) : state.flightId;
-    if (reqFid) {
-      inFlightFareRequests.delete(reqFid);
-    }
+    if (reqFid) inFlightFareRequests.delete(reqFid);
     if (!json || !json.result || typeof json.result !== "object") return;
 
     if (reqFid) {
-      if (fareCache.size > 20) {
-        const oldestKey = fareCache.keys().next().value;
-        fareCache.delete(oldestKey);
-      }
+      if (fareCache.size > 20) fareCache.delete(fareCache.keys().next().value);
       fareCache.set(reqFid, { ts: Date.now(), result: json.result });
     }
 
@@ -292,10 +368,9 @@
         u.search = "";
         return u.href;
       } catch (_e) {
-        // fallback below
+        // fallback
       }
     }
-    // Resolve relative to current module directory (e.g. /admin/inventory -> /admin/invAlloc/faredetail)
     try {
       return new URL("invAlloc/faredetail", window.location.href).href;
     } catch (_e) {
@@ -355,6 +430,301 @@
     return reqPromise;
   }
 
+  /* ========================================================================
+   * 1B. SALES GRAPH API (POST /admin/FLABookingSummary/loadGraph)
+   * ======================================================================== */
+
+  function formatDdMmYyyy(dateObj) {
+    const dd = String(dateObj.getDate()).padStart(2, "0");
+    const mm = String(dateObj.getMonth() + 1).padStart(2, "0");
+    const yyyy = dateObj.getFullYear();
+    return `${dd}/${mm}/${yyyy}`;
+  }
+
+  function toIsoInputDate(ddMmYyyy) {
+    const d = parseAvtraDate(ddMmYyyy);
+    if (!d) return "";
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd}`;
+  }
+
+  function fromIsoInputDate(isoStr) {
+    const d = parseAvtraDate(isoStr);
+    return d ? formatDdMmYyyy(d) : "";
+  }
+
+  function applyDefaultSalesDateWindow(depDateStr) {
+    const now = new Date();
+    const todayNoon = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0);
+    const depD = parseAvtraDate(depDateStr);
+    let endNoon = todayNoon;
+
+    if (depD) {
+      const depNoon = new Date(depD.getFullYear(), depD.getMonth(), depD.getDate(), 12, 0, 0);
+      // For already departed historical flights, end booking window at departure date
+      if (depNoon.getTime() < todayNoon.getTime()) {
+        endNoon = depNoon;
+      }
+    }
+
+    const rangeDays = Number(state.settings.salesRangeDays) || 30;
+    const startNoon = new Date(
+      endNoon.getFullYear(),
+      endNoon.getMonth(),
+      endNoon.getDate() - rangeDays,
+      12,
+      0,
+      0
+    );
+
+    state.salesStartStr = formatDdMmYyyy(startNoon);
+    state.salesEndStr = formatDdMmYyyy(endNoon);
+  }
+
+  function buildSalesGraphUrl() {
+    try {
+      return new URL("FLABookingSummary/loadGraph", window.location.href).href;
+    } catch (_e) {
+      return new URL("/admin/FLABookingSummary/loadGraph", window.location.origin).href;
+    }
+  }
+
+  function handleSalesGraphPayload(json, reqParams) {
+    if (!json || !Array.isArray(json.result)) return;
+    const fid = String((reqParams && reqParams.flightID) || state.flightId || "");
+    const startStr = (reqParams && reqParams.bookingStartDateStr) || state.salesStartStr;
+    const endStr = (reqParams && reqParams.bookingEndDateStr) || state.salesEndStr;
+    const cacheKey = `${fid}|${startStr}|${endStr}`;
+
+    if (fid && startStr && endStr) {
+      if (salesGraphCache.size > 25) {
+        salesGraphCache.delete(salesGraphCache.keys().next().value);
+      }
+      salesGraphCache.set(cacheKey, { ts: Date.now(), tuples: json.result });
+    }
+
+    if (
+      fid === state.flightId &&
+      startStr === state.salesStartStr &&
+      endStr === state.salesEndStr
+    ) {
+      state.salesFlightId = fid;
+      state.salesTuples = json.result;
+      state.loadingSales = false;
+      state.lastSalesError = null;
+      scheduleRender(15);
+    }
+  }
+
+  function ensureSalesGraphLoaded(flightId, force) {
+    if (!origFetch || !flightId || !isSalesGraphEnabled()) return Promise.resolve(null);
+    const fid = String(flightId);
+    if (!state.salesStartStr || !state.salesEndStr) {
+      const depStr = state.allocation ? state.allocation.depDateStr : "";
+      applyDefaultSalesDateWindow(depStr);
+    }
+
+    const startStr = state.salesStartStr;
+    const endStr = state.salesEndStr;
+    const cacheKey = `${fid}|${startStr}|${endStr}`;
+
+    if (!force) {
+      const cached = salesGraphCache.get(cacheKey);
+      if (cached && Date.now() - cached.ts < 120000) {
+        state.salesFlightId = fid;
+        state.salesTuples = cached.tuples;
+        state.loadingSales = false;
+        state.lastSalesError = null;
+        scheduleRender(15);
+        return Promise.resolve(cached.tuples);
+      }
+      if (inFlightSalesRequests.has(cacheKey)) {
+        return inFlightSalesRequests.get(cacheKey);
+      }
+    }
+
+    const url = buildSalesGraphUrl();
+    const payload = {
+      flightID: Number(fid),
+      bookingStartDateStr: startStr,
+      bookingEndDateStr: endStr,
+    };
+
+    state.loadingSales = true;
+    state.lastSalesError = null;
+    scheduleRender(15);
+
+    const reqPromise = origFetch(url, {
+      method: "POST",
+      headers: {
+        accept: "application/json, text/javascript, */*; q=0.01",
+        "content-type": "application/json",
+        "x-requested-with": "XMLHttpRequest",
+      },
+      credentials: "include",
+      body: JSON.stringify(payload),
+    })
+      .then((res) => {
+        pushRecentRequest("auto-fetch", "POST", url, "SALES", res.status, { flightID: fid });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((json) => {
+        if (!json || json.success === false || !Array.isArray(json.result)) {
+          throw new Error((json && json.message) || "Пустой ответ loadGraph");
+        }
+        handleSalesGraphPayload(json, payload);
+        return json.result;
+      })
+      .catch((err) => {
+        if (state.flightId === fid) {
+          state.loadingSales = false;
+          state.lastSalesError = err && err.message ? err.message : "Ошибка загрузки графика";
+          scheduleRender(20);
+        }
+        return null;
+      })
+      .finally(() => {
+        if (inFlightSalesRequests.get(cacheKey) === reqPromise) {
+          inFlightSalesRequests.delete(cacheKey);
+        }
+      });
+
+    inFlightSalesRequests.set(cacheKey, reqPromise);
+    return reqPromise;
+  }
+
+  /**
+   * Parses FLABookingSummary/loadGraph tuples:
+   * [dayOffset1Based, channel, cabinClass, bookingStatus, allotmentType, seatCount]
+   */
+  function buildSalesGraphModel(tuples, startStr, endStr, groupBy, statusFilter) {
+    const startD = parseAvtraDate(startStr);
+    const endD = parseAvtraDate(endStr);
+    if (!startD || !endD) return null;
+
+    const sNoon = new Date(startD.getFullYear(), startD.getMonth(), startD.getDate(), 12, 0, 0);
+    const eNoon = new Date(endD.getFullYear(), endD.getMonth(), endD.getDate(), 12, 0, 0);
+    if (eNoon.getTime() < sNoon.getTime()) return null;
+
+    const totalDays = Math.min(185, Math.round((eNoon.getTime() - sNoon.getTime()) / 86400000) + 1);
+    const days = [];
+    const dateKeyToIndex = new Map();
+
+    for (let i = 0; i < totalDays; i++) {
+      const d = new Date(sNoon.getFullYear(), sNoon.getMonth(), sNoon.getDate() + i, 12, 0, 0);
+      const dd = String(d.getDate()).padStart(2, "0");
+      const mm = String(d.getMonth() + 1).padStart(2, "0");
+      const fullStr = `${dd}/${mm}/${d.getFullYear()}`;
+      dateKeyToIndex.set(fullStr, i);
+      days.push({
+        index: i,
+        date: d,
+        shortLabel: `${dd}/${mm}`,
+        fullLabel: fullStr,
+        total: 0,
+        cumulative: 0,
+        byCabin: {},
+        byChannel: {},
+      });
+    }
+
+    const seriesKeysSet = new Set();
+    const list = Array.isArray(tuples) ? tuples : [];
+
+    list.forEach((row) => {
+      if (!Array.isArray(row) || row.length < 6) return;
+      const rawDay = row[0];
+      const channel = String(row[1] || "OTHER").trim().toUpperCase();
+      const cabin = String(row[2] || "Y").trim().toUpperCase();
+      const status = String(row[3] || "CONFIRMED").trim().toUpperCase();
+      const seats = Number(row[5]) || 0;
+
+      if (statusFilter === "CONFIRMED" && status !== "CONFIRMED") return;
+      if (statusFilter === "ACTIVE" && /CANCEL|VOID|REJECT|REL/i.test(status)) return;
+
+      let dayIdx = -1;
+      if (typeof rawDay === "number" || /^\d+$/.test(String(rawDay).trim())) {
+        // 1-based offset from bookingStartDateStr (1 -> index 0)
+        dayIdx = Number(rawDay) - 1;
+      } else if (typeof rawDay === "string") {
+        const parsed = parseAvtraDate(rawDay);
+        if (parsed) {
+          const key = formatDdMmYyyy(parsed);
+          if (dateKeyToIndex.has(key)) dayIdx = dateKeyToIndex.get(key);
+        }
+      }
+
+      if (dayIdx < 0 || dayIdx >= days.length) return;
+      const slot = days[dayIdx];
+      slot.total += seats;
+      slot.byCabin[cabin] = (slot.byCabin[cabin] || 0) + seats;
+      slot.byChannel[channel] = (slot.byChannel[channel] || 0) + seats;
+
+      if (groupBy === "channel") seriesKeysSet.add(channel);
+      else seriesKeysSet.add(cabin);
+    });
+
+    let running = 0;
+    let peakVal = 0;
+    let peakDay = null;
+    days.forEach((d) => {
+      running += d.total;
+      d.cumulative = running;
+      if (d.total > peakVal) {
+        peakVal = d.total;
+        peakDay = d;
+      }
+    });
+
+    let series = [];
+    if (groupBy === "cumulative") {
+      series = [
+        {
+          key: "Накопительно",
+          color: SERIES_COLORS[0],
+          values: days.map((d) => d.cumulative),
+        },
+      ];
+    } else if (groupBy === "channel") {
+      const keys = Array.from(seriesKeysSet);
+      // Sort channels by total volume descending
+      keys.sort((a, b) => {
+        const sumA = days.reduce((acc, d) => acc + (d.byChannel[a] || 0), 0);
+        const sumB = days.reduce((acc, d) => acc + (d.byChannel[b] || 0), 0);
+        return sumB - sumA;
+      });
+      series = keys.map((k, idx) => ({
+        key: k,
+        color: SERIES_COLORS[idx % SERIES_COLORS.length],
+        values: days.map((d) => d.byChannel[k] || 0),
+      }));
+    } else {
+      const keys = seriesKeysSet.size > 0 ? Array.from(seriesKeysSet).sort() : ["Y"];
+      series = keys.map((k, idx) => ({
+        key: k,
+        color: SERIES_COLORS[idx % SERIES_COLORS.length],
+        values: days.map((d) => d.byCabin[k] || 0),
+      }));
+    }
+
+    if (series.length === 0) {
+      series = [{ key: "Y", color: SERIES_COLORS[0], values: days.map(() => 0) }];
+    }
+
+    return {
+      days,
+      series,
+      totalSold: running,
+      peakVal,
+      peakDay,
+      lastDaySold: days.length > 0 ? days[days.length - 1].total : 0,
+      prevDaySold: days.length > 1 ? days[days.length - 2].total : 0,
+    };
+  }
+
   /**
    * Clean stub adapter for real tax calculation if an internal endpoint is wired later.
    */
@@ -363,7 +733,7 @@
   }
 
   async function triggerTaxesAdapter(alloc, segmentCode) {
-    if (!alloc || !segmentCode) return;
+    if (!alloc || !segmentCode || !isRbdPricesEnabled()) return;
     try {
       const [origin, destination] = String(segmentCode).split("-");
       const res = await fetchTaxesIfAvailable({
@@ -397,9 +767,7 @@
     const urlStr = this.__avtraReqUrl || "";
     const kind = this.__avtraReqKind;
     const params = extractParamsFromUrlAndBody(urlStr, body);
-    if (kind) {
-      handleInterceptedRequestStart(kind, urlStr, params);
-    }
+    if (kind) handleInterceptedRequestStart(kind, urlStr, params);
 
     this.addEventListener("load", function () {
       try {
@@ -418,8 +786,7 @@
             txt.includes("invFltSegCabinClasses") ||
             txt.includes("rbdFares")
           ) {
-            const json = JSON.parse(txt);
-            inspectAndIngestPayload(json, urlStr, params, "xhr");
+            inspectAndIngestPayload(JSON.parse(txt), urlStr, params, "xhr");
           }
         }
       } catch (_err) {
@@ -475,7 +842,6 @@
     };
   }
 
-  // Additional safety net: jQuery global ajaxComplete hook + memory/jqGrid recovery
   function attachJqueryAndMemoryHooks() {
     const jq = window.jQuery || window.$;
     if (!state.jqHookAttached && typeof jq === "function" && jq(document).ajaxComplete) {
@@ -505,7 +871,6 @@
     attachJqueryAndMemoryHooks();
     if (state.allocation && state.flightId) return;
 
-    // 1. Shallow scan of window & AVILEAGUE objects for cached allocation DTO
     const roots = [window];
     if (window.AVILEAGUE && typeof window.AVILEAGUE === "object") {
       roots.push(window.AVILEAGUE);
@@ -529,7 +894,14 @@
       }
       for (let i = 0; i < Math.min(keys.length, 250); i++) {
         const k = keys[i];
-        if (k === "parent" || k === "top" || k === "frames" || k === "self" || k === "window" || k.startsWith("__avtra")) {
+        if (
+          k === "parent" ||
+          k === "top" ||
+          k === "frames" ||
+          k === "self" ||
+          k === "window" ||
+          k.startsWith("__avtra")
+        ) {
           continue;
         }
         try {
@@ -542,7 +914,7 @@
             }
           }
         } catch (_e) {
-          // skip cross-origin or getter error
+          // skip
         }
       }
       return null;
@@ -551,21 +923,25 @@
     for (const r of roots) {
       const found = scanObj(r, 0);
       if (found) {
-        handleAllocationPayload({ success: true, result: found }, { flightID: found.flightID }, "memory");
+        handleAllocationPayload(
+          { success: true, result: found },
+          { flightID: found.flightID },
+          "memory"
+        );
         return;
       }
     }
 
-    // 2. Try discovering flightID / airlineID from hidden inputs, jqGrid data, or onclick handlers
     if (!state.flightId) {
+      let discoveredFid = null;
+      let discoveredAid = null;
+
       const fidInput = document.querySelector(
         'input#flightID, input[name="flightID"], input#hdnFlightId, input#flightId, [data-flight-id]'
       );
       if (fidInput) {
         const val = fidInput.getAttribute("data-flight-id") || fidInput.value;
-        if (val && /^\d+$/.test(val.trim())) {
-          state.flightId = val.trim();
-        }
+        if (val && /^\d+$/.test(val.trim())) discoveredFid = val.trim();
       }
 
       const aidInput = document.querySelector(
@@ -573,24 +949,21 @@
       );
       if (aidInput) {
         const val = aidInput.getAttribute("data-airline-id") || aidInput.value;
-        if (val && /^\d+$/.test(val.trim())) {
-          state.airlineId = val.trim();
-        }
+        if (val && /^\d+$/.test(val.trim())) discoveredAid = val.trim();
       }
 
-      // Check jqGrid internal data params if jQuery is present
       const jq = window.jQuery || window.$;
-      if (!state.flightId && typeof jq === "function" && jq.fn && jq.fn.jqGrid) {
+      if (!discoveredFid && typeof jq === "function" && jq.fn && jq.fn.jqGrid) {
         document.querySelectorAll("table.ui-jqgrid-btable").forEach((tbl) => {
-          if (state.flightId) return;
+          if (discoveredFid) return;
           try {
             const pData = jq(tbl).jqGrid("getGridParam", "data");
             const postData = jq(tbl).jqGrid("getGridParam", "postData");
             if (postData && postData.flightID && /^\d+$/.test(String(postData.flightID))) {
-              state.flightId = String(postData.flightID);
+              discoveredFid = String(postData.flightID);
             }
             if (Array.isArray(pData) && pData.length > 0 && pData[0].flightID) {
-              state.flightId = String(pData[0].flightID);
+              discoveredFid = String(pData[0].flightID);
             }
           } catch (_e) {
             // ignore
@@ -598,8 +971,9 @@
         });
       }
 
-      if (state.flightId && !state.faresBySeg && !inFlightFareRequests.has(state.flightId)) {
-        fetchFareDetailFallback(state.flightId, state.airlineId || "26", false);
+      if (discoveredFid) {
+        const domMeta = scrapeHeaderMetaFromDom();
+        onFlightIdentified(discoveredFid, discoveredAid || "26", domMeta.depDateStr);
       }
     }
   }
@@ -607,6 +981,34 @@
   /* ========================================================================
    * 2. ISOLATED-WORLD BRIDGE (chrome.storage.local + CBU USD RATE)
    * ======================================================================== */
+
+  function normalizeIncomingSettings(base, incoming) {
+    if (!incoming || typeof incoming !== "object") return { ...base };
+    const merged = {
+      ...base,
+      ...incoming,
+      defaultTaxes: {
+        ow: Number(incoming.defaultTaxes && incoming.defaultTaxes.ow) || 0,
+        rt: Number(incoming.defaultTaxes && incoming.defaultTaxes.rt) || 0,
+      },
+      routeTaxes:
+        incoming.routeTaxes && typeof incoming.routeTaxes === "object"
+          ? { ...incoming.routeTaxes }
+          : {},
+    };
+
+    // Migrate legacy flags cleanly if new granular flags weren't stored yet
+    if (typeof incoming.enableInventoryLayout !== "boolean" && typeof incoming.fullscreenMode === "boolean") {
+      merged.enableInventoryLayout = incoming.fullscreenMode;
+    }
+    if (typeof incoming.enableRbdPrices !== "boolean" && typeof incoming.enableRbdWidget === "boolean") {
+      merged.enableRbdPrices = incoming.enableRbdWidget;
+    }
+    if (typeof incoming.enableSalesGraph !== "boolean") {
+      merged.enableSalesGraph = true;
+    }
+    return merged;
+  }
 
   function loadLocalFallbackSettings() {
     try {
@@ -618,7 +1020,7 @@
           routeTaxes: {},
         };
       }
-      return mergeSettings(DEFAULT_SETTINGS, JSON.parse(raw));
+      return normalizeIncomingSettings(DEFAULT_SETTINGS, JSON.parse(raw));
     } catch (_e) {
       return {
         ...DEFAULT_SETTINGS,
@@ -634,22 +1036,6 @@
     } catch (_e) {
       // ignore
     }
-  }
-
-  function mergeSettings(base, incoming) {
-    if (!incoming || typeof incoming !== "object") return { ...base };
-    return {
-      ...base,
-      ...incoming,
-      defaultTaxes: {
-        ow: Number(incoming.defaultTaxes && incoming.defaultTaxes.ow) || 0,
-        rt: Number(incoming.defaultTaxes && incoming.defaultTaxes.rt) || 0,
-      },
-      routeTaxes:
-        incoming.routeTaxes && typeof incoming.routeTaxes === "object"
-          ? { ...incoming.routeTaxes }
-          : {},
-    };
   }
 
   function sendBridgeRequest(action, payload, timeoutMs = 1200) {
@@ -678,6 +1064,22 @@
     });
   }
 
+  function onSettingsUpdated() {
+    syncRootClasses();
+    syncControlsFromSettings();
+
+    // If a module was just toggled ON in Popup while flight is already open, fetch its data immediately
+    if (state.flightId) {
+      if (isRbdPricesEnabled() && !state.faresBySeg && !inFlightFareRequests.has(state.flightId)) {
+        fetchFareDetailFallback(state.flightId, state.airlineId || "26", false);
+      }
+      if (isSalesGraphEnabled() && (!state.salesTuples || state.salesFlightId !== state.flightId)) {
+        ensureSalesGraphLoaded(state.flightId, false);
+      }
+    }
+    scheduleRender(15);
+  }
+
   window.addEventListener("message", (event) => {
     if (event.source !== window) return;
     const msg = event.data;
@@ -693,15 +1095,13 @@
 
     if (msg.action === "STORAGE_CHANGED" && msg.data) {
       if (msg.data.settings) {
-        state.settings = mergeSettings(DEFAULT_SETTINGS, msg.data.settings);
+        state.settings = normalizeIncomingSettings(DEFAULT_SETTINGS, msg.data.settings);
         saveLocalFallbackSettings(state.settings);
       }
       if (msg.data.rateInfo !== undefined) {
         state.cbuRate = msg.data.rateInfo;
       }
-      syncRootClasses();
-      syncControlsFromSettings();
-      scheduleRender(20);
+      onSettingsUpdated();
     }
   });
 
@@ -709,7 +1109,7 @@
     const resp = await sendBridgeRequest("LOAD_STATE", null, 1500);
     if (resp && resp.ok && resp.data) {
       if (resp.data.settings) {
-        state.settings = mergeSettings(DEFAULT_SETTINGS, resp.data.settings);
+        state.settings = normalizeIncomingSettings(DEFAULT_SETTINGS, resp.data.settings);
         saveLocalFallbackSettings(state.settings);
       } else {
         sendBridgeRequest("PATCH_SETTINGS", { fields: state.settings });
@@ -717,9 +1117,7 @@
       if (resp.data.rateInfo) {
         state.cbuRate = resp.data.rateInfo;
       }
-      syncRootClasses();
-      syncControlsFromSettings();
-      scheduleRender(20);
+      onSettingsUpdated();
     }
   }
 
@@ -797,7 +1195,6 @@
     return out.join(" ") || "";
   }
 
-  // Maps header labels ("CC", "BC", "BKD", "AU", "OPN", "Status", "CNT") to aria-describedby IDs
   function getGridColumnMap() {
     const map = {};
     const list = [];
@@ -809,14 +1206,11 @@
       const label = (th.textContent || "").replace(/\s+/g, " ").trim();
       const key = label.toUpperCase();
       list.push({ id: th.id, label, hidden });
-      if (!hidden && key) {
-        map[key] = th.id;
-      }
+      if (!hidden && key) map[key] = th.id;
     });
     return { map, list };
   }
 
-  // Reads flight info from visible page header/upper grid if allocation XHR wasn't captured yet
   function scrapeHeaderMetaFromDom() {
     const meta = {
       flightDesignator: "",
@@ -827,7 +1221,6 @@
       capacity: 0,
     };
 
-    // Upper Segment View grid has segmentCode like "CEK-TAS", CAP, BKD
     document.querySelectorAll("table.ui-jqgrid-btable").forEach((tbl) => {
       if (tbl.id === GRID_ID || meta.routeKey) return;
       const cells = Array.from(tbl.querySelectorAll("tr.jqgrow td"));
@@ -852,7 +1245,6 @@
       }
     });
 
-    // Scan top header text for Dep:DD/MM/YYYY HH:mm, Days To Departure:N, and flight number
     const bodyText = (document.body && document.body.innerText) || "";
     const depM = /Dep\s*:\s*(\d{2}\/\d{2}\/\d{4}\s+\d{2}:\d{2})/i.exec(bodyText);
     if (depM) meta.depDateStr = depM[1];
@@ -1020,8 +1412,7 @@
       totalBooked = domMeta.booked;
     }
 
-    // Sync/populate from live #tblrbdAllocations DOM rows (covers both live edits and pre-XHR view)
-    if (table) {
+    if (table && isRbdPricesEnabled()) {
       const { map: colMap } = getGridColumnMap();
       const rbdColId = colMap.BC || colMap.RBD || "tblrbdAllocations_rbd";
       const ccColId = colMap.CC || "";
@@ -1058,7 +1449,6 @@
         const existing = rbdMap.get(code);
 
         if (existing) {
-          // Overlay live UI edits if user modified AU / Status in table
           if (isFinite(auVal)) existing.au = auVal;
           if (isFinite(opnVal)) existing.opn = opnVal;
           if (isFinite(bkdVal)) existing.bkd = bkdVal;
@@ -1089,9 +1479,8 @@
       });
     }
 
-    // Attach fares from faredetail
     let rawFaresList = [];
-    if (state.faresBySeg && typeof state.faresBySeg === "object") {
+    if (isRbdPricesEnabled() && state.faresBySeg && typeof state.faresBySeg === "object") {
       const segEntry =
         state.faresBySeg[routeKey] ||
         state.faresBySeg[state.selectedSegment] ||
@@ -1285,7 +1674,6 @@
       return { col: "tblrbdAllocations_rbd", pos: "after", reason: "no-jqgrow-rows" };
     }
 
-    // Priority 1: Explicit "CNT" or "$" or "Fare" column header in #gview_tblrbdAllocations
     const { map: colMap } = getGridColumnMap();
     if (colMap.CNT) {
       return { col: colMap.CNT, pos: "before", reason: "header-CNT" };
@@ -1295,7 +1683,6 @@
       return { col: id, pos: "before", reason: "header-FARE" };
     }
 
-    // Priority 2: Cell containing "$" or fare/dollar icon
     for (const row of rows) {
       const cells = row.querySelectorAll('td[aria-describedby^="tblrbdAllocations_"]');
       for (const td of cells) {
@@ -1325,7 +1712,6 @@
       }
     }
 
-    // Priority 3: Fallback to BC / RBD cell itself
     const rbdId = colMap.BC || colMap.RBD || "tblrbdAllocations_rbd";
     return { col: rbdId, pos: "after", reason: "fallback-rbd-cell" };
   }
@@ -1390,7 +1776,7 @@
   }
 
   function renderInlineGridPrices(table, model) {
-    if (!table || !state.settings.enableRbdWidget) {
+    if (!table || !isRbdPricesEnabled()) {
       clearInlineGridPrices(table);
       return;
     }
@@ -1453,7 +1839,7 @@
   }
 
   /* ========================================================================
-   * 5. ADAPTIVE TABLE HEIGHT (ResizeObserver + window.resize + self-check)
+   * 5. INDEPENDENT ADAPTIVE TABLE HEIGHT
    * ======================================================================== */
 
   function findActionButtonsMetrics(gbox) {
@@ -1461,7 +1847,13 @@
     const btns = Array.from(
       document.querySelectorAll("button, input[type='button'], a.action")
     ).filter((b) => {
-      if (b.closest(".ui-dialog, .modal, #avtra-rbd-dock, #avtra-rbd-mini-btn")) return false;
+      if (
+        b.closest(
+          ".ui-dialog, .modal, #avtra-rbd-dock, #avtra-sales-card, #avtra-rbd-mini-btn"
+        )
+      ) {
+        return false;
+      }
       if (!isElementVisible(b)) return false;
       const label = (b.textContent || b.value || "").replace(/\s+/g, " ").trim().toLowerCase();
       return (
@@ -1503,11 +1895,7 @@
       }
     });
 
-    return {
-      barHeight: maxBtnH + 22,
-      lowestBtn,
-      fixedTop,
-    };
+    return { barHeight: maxBtnH + 22, lowestBtn, fixedTop };
   }
 
   function getEffectiveViewportHeight() {
@@ -1521,7 +1909,7 @@
         }
       }
     } catch (_e) {
-      // ignore if cross-origin
+      // ignore
     }
     return vh;
   }
@@ -1547,13 +1935,8 @@
       const gbox = document.getElementById(GBOX_ID);
       const rbdBdiv = gview ? gview.querySelector(".ui-jqgrid-bdiv") : null;
 
-      const active =
-        state.settings.enableRbdWidget &&
-        state.settings.fullscreenMode &&
-        table &&
-        rbdBdiv &&
-        isElementVisible(gbox);
-
+      // Completely independent of RBD Prices and Sales Graph toggles!
+      const active = isLayoutEnabled() && table && rbdBdiv && isElementVisible(gbox);
       if (!active) {
         restoreOriginalGridHeights();
         return;
@@ -1561,7 +1944,6 @@
 
       const gboxRect = gbox.getBoundingClientRect();
 
-      // 1. Compact upper small jqGrid tables (Segment View / Leg View)
       document.querySelectorAll(".ui-jqgrid-bdiv").forEach((bdiv) => {
         if (bdiv === rbdBdiv) return;
         if (bdiv.closest(".ui-dialog, .modal")) return;
@@ -1575,7 +1957,6 @@
         }
       });
 
-      // 2. Relax constraining fixed heights on immediate grid/tab wrappers
       let anc = gbox.parentElement;
       for (let depth = 0; depth < 4 && anc && anc !== document.body; depth++) {
         const cs = window.getComputedStyle(anc);
@@ -1594,7 +1975,6 @@
         anc = anc.parentElement;
       }
 
-      // 3. Calculate target height from actual component heights (ignoring empty white gaps)
       if (!rbdBdiv.hasAttribute("data-avtra-orig-h")) {
         rbdBdiv.setAttribute("data-avtra-orig-h", rbdBdiv.style.height || "");
       }
@@ -1602,7 +1982,11 @@
       const viewportH = getEffectiveViewportHeight();
       const bdivTop = rbdBdiv.getBoundingClientRect().top;
       const dockH =
-        ui.dock && !ui.dock.hidden ? ui.dock.getBoundingClientRect().height + 14 : 8;
+        ui.dock && !ui.dock.hidden ? ui.dock.getBoundingClientRect().height + 10 : 0;
+      const salesH =
+        ui.salesCard && !ui.salesCard.hidden
+          ? ui.salesCard.getBoundingClientRect().height + 10
+          : 0;
       const btnMetrics = findActionButtonsMetrics(gbox);
 
       const bottomCeiling =
@@ -1610,15 +1994,21 @@
           ? Math.min(viewportH, btnMetrics.fixedTop - 6)
           : viewportH - btnMetrics.barHeight;
 
-      const minGridH = state.settings.matrixOpen && !state.settings.dockCollapsed ? 165 : 220;
-      let targetH = Math.max(minGridH, Math.floor(bottomCeiling - bdivTop - dockH - 8));
+      const hasExpandedSubPanel =
+        (isRbdPricesEnabled() && state.settings.matrixOpen && !state.settings.dockCollapsed) ||
+        (isSalesGraphEnabled() && !state.settings.salesGraphCollapsed);
+      const minGridH = hasExpandedSubPanel ? 160 : 220;
+
+      let targetH = Math.max(
+        minGridH,
+        Math.floor(bottomCeiling - bdivTop - dockH - salesH - 10)
+      );
       const currentH = rbdBdiv.getBoundingClientRect().height;
 
       if (Math.abs(currentH - targetH) > 2) {
         rbdBdiv.style.setProperty("height", `${targetH}px`, "important");
         rbdBdiv.style.setProperty("max-height", "none", "important");
 
-        // Post-layout calibration: if native bottom buttons got pushed past viewport bottom, trim exact overflow
         if (btnMetrics.lowestBtn) {
           const afterBtnBottom = btnMetrics.lowestBtn.getBoundingClientRect().bottom;
           const overflow = Math.ceil(afterBtnBottom - (viewportH - 8));
@@ -1632,7 +2022,7 @@
   }
 
   /* ========================================================================
-   * 6. CUSTOM DOCK PANEL, RBD PRICE MATRIX, TSV COPY & HOVER TOOLTIP
+   * 6. CUSTOM DOCK PANEL, RBD MATRIX & EMBEDDED NETWORK SALES GRAPH
    * ======================================================================== */
 
   function escapeHtml(val) {
@@ -1646,11 +2036,8 @@
 
   function syncRootClasses() {
     const root = document.documentElement;
-    root.classList.toggle("avtra-rbd-enabled", !!state.settings.enableRbdWidget);
-    root.classList.toggle(
-      "avtra-rbd-fullscreen",
-      !!(state.settings.enableRbdWidget && state.settings.fullscreenMode)
-    );
+    root.classList.toggle("avtra-rbd-prices-on", isRbdPricesEnabled());
+    root.classList.toggle("avtra-inv-layout-on", isLayoutEnabled());
   }
 
   function computeDaysToDeparture(depDate, fallbackText) {
@@ -1670,6 +2057,7 @@
 
   function ensureUiMounted() {
     if (!ui.dock) buildDockDom();
+    if (!ui.salesCard) buildSalesCardDom();
 
     if (!ui.miniBtn) {
       const btn = document.createElement("button");
@@ -1694,10 +2082,15 @@
       ui.tooltip = tip;
     }
 
-    // Mount directly after #gbox_tblrbdAllocations so it always spans 100% of grid width
+    // Order right after #gbox_tblrbdAllocations: [ #avtra-rbd-dock ] -> [ #avtra-sales-card ]
     const gbox = document.getElementById(GBOX_ID);
-    if (gbox && gbox.nextElementSibling !== ui.dock) {
-      gbox.insertAdjacentElement("afterend", ui.dock);
+    if (gbox) {
+      if (gbox.nextElementSibling !== ui.dock) {
+        gbox.insertAdjacentElement("afterend", ui.dock);
+      }
+      if (ui.dock.nextElementSibling !== ui.salesCard) {
+        ui.dock.insertAdjacentElement("afterend", ui.salesCard);
+      }
     }
   }
 
@@ -1747,7 +2140,7 @@
           <input type="checkbox" data-role="chk-show-uzs">
           <span>Показывать UZS</span>
         </label>
-        <label class="avtra-chk" title="Ужать верхние таблицы и растянуть #tblrbdAllocations до нижних кнопок">
+        <label class="avtra-chk" title="Модуль адаптивной высоты таблиц (также переключается отдельно в Popup расширения)">
           <input type="checkbox" data-role="chk-fullscreen">
           <span>На весь экран</span>
         </label>
@@ -1810,26 +2203,175 @@
     syncControlsFromSettings();
   }
 
-  function syncControlsFromSettings() {
-    if (!ui.dock) return;
-    const cfg = state.settings;
-    ui.owrtBtns.forEach((btn) => {
-      btn.classList.toggle("is-active", btn.getAttribute("data-owrt") === cfg.owrtFilter);
-    });
-    ui.brandSelect.value = cfg.brandFilter;
-    ui.chkNoAgent.checked = !!cfg.excludeRestricted;
-    ui.chkValidDates.checked = !!cfg.onlyValidDates;
-    ui.chkShowUzs.checked = !!cfg.showUzs;
-    ui.chkFullscreen.checked = !!cfg.fullscreenMode;
-    ui.chkMatrixOnlyOpen.checked = !!cfg.onlyOpenInMatrix;
-    ui.matrixPanel.hidden = !cfg.matrixOpen;
-    ui.btnToggleMatrix.textContent = cfg.matrixOpen ? "Матрица цен ▴" : "Матрица цен ▾";
+  function buildSalesCardDom() {
+    const card = document.createElement("section");
+    card.id = "avtra-sales-card";
+    card.hidden = true;
 
-    const routeKey = getActiveRouteKey(state.lastModel && state.lastModel.domMeta);
-    const taxes = getTaxesForRoute(routeKey);
-    if (document.activeElement !== ui.taxOwInput) ui.taxOwInput.value = taxes.ow;
-    if (document.activeElement !== ui.taxRtInput) ui.taxRtInput.value = taxes.rt;
-    ui.taxRouteLabel.textContent = routeKey ? `+$ Таксы (${routeKey})` : "+$ Таксы";
+    card.innerHTML = `
+      <div class="avtra-sales-hdr">
+        <span class="avtra-sales-title" data-role="sales-title">Rate of Seat Sale</span>
+        <div class="avtra-sales-kpis" data-role="sales-kpis"></div>
+
+        <select class="avtra-ctrl-select" data-role="sales-group" title="Разбивка графика продаж">
+          <option value="cabin">By Cabin Class</option>
+          <option value="channel">По каналам продаж</option>
+          <option value="cumulative">Накопительно</option>
+        </select>
+
+        <select class="avtra-ctrl-select" data-role="sales-status" title="Фильтр статусов бронирования">
+          <option value="ACTIVE">Активные (Conf/TL)</option>
+          <option value="CONFIRMED">Только Confirmed</option>
+          <option value="ALL">Все статусы</option>
+        </select>
+
+        <div class="avtra-seg-group" role="group" aria-label="Период продаж">
+          <button type="button" class="avtra-seg-btn" data-srange="14">14д</button>
+          <button type="button" class="avtra-seg-btn" data-srange="30">30д</button>
+          <button type="button" class="avtra-seg-btn" data-srange="60">60д</button>
+          <button type="button" class="avtra-seg-btn" data-srange="90">90д</button>
+        </div>
+
+        <div class="avtra-sales-dates">
+          <span>From</span>
+          <input type="date" class="avtra-date-input" data-role="sales-from">
+          <span>To</span>
+          <input type="date" class="avtra-date-input" data-role="sales-to">
+        </div>
+
+        <div class="avtra-dock-actions">
+          <button type="button" class="avtra-btn" data-role="sales-refresh" title="Обновить график продаж рейса">↻</button>
+          <button type="button" class="avtra-btn" data-role="sales-collapse">Свернуть ▴</button>
+        </div>
+      </div>
+
+      <div class="avtra-sales-body" data-role="sales-body">
+        <div class="avtra-sales-chart-wrap" data-role="sales-chart-wrap"></div>
+        <div class="avtra-sales-legend" data-role="sales-legend"></div>
+      </div>
+    `;
+
+    ui.salesCard = card;
+    ui.salesTitle = card.querySelector('[data-role="sales-title"]');
+    ui.salesKpis = card.querySelector('[data-role="sales-kpis"]');
+    ui.salesGroupSelect = card.querySelector('[data-role="sales-group"]');
+    ui.salesStatusSelect = card.querySelector('[data-role="sales-status"]');
+    ui.salesRangeBtns = Array.from(card.querySelectorAll("[data-srange]"));
+    ui.salesFromInput = card.querySelector('[data-role="sales-from"]');
+    ui.salesToInput = card.querySelector('[data-role="sales-to"]');
+    ui.salesRefreshBtn = card.querySelector('[data-role="sales-refresh"]');
+    ui.salesCollapseBtn = card.querySelector('[data-role="sales-collapse"]');
+    ui.salesBody = card.querySelector('[data-role="sales-body"]');
+    ui.salesChartWrap = card.querySelector('[data-role="sales-chart-wrap"]');
+    ui.salesLegend = card.querySelector('[data-role="sales-legend"]');
+
+    bindSalesEvents();
+  }
+
+  function bindSalesEvents() {
+    ui.salesGroupSelect.addEventListener("change", () => {
+      const val = ui.salesGroupSelect.value;
+      state.settings.salesGroupBy = val;
+      persistSettingsPatch({ fields: { salesGroupBy: val } });
+      scheduleRender(10);
+    });
+
+    ui.salesStatusSelect.addEventListener("change", () => {
+      const val = ui.salesStatusSelect.value;
+      state.settings.salesStatusFilter = val;
+      persistSettingsPatch({ fields: { salesStatusFilter: val } });
+      scheduleRender(10);
+    });
+
+    ui.salesRangeBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const days = Number(btn.getAttribute("data-srange")) || 30;
+        state.settings.salesRangeDays = days;
+        state.salesCustomDatesFlightId = null;
+        persistSettingsPatch({ fields: { salesRangeDays: days } });
+        const depStr =
+          (state.allocation && state.allocation.depDateStr) ||
+          (state.lastModel && state.lastModel.depDateStr) ||
+          "";
+        applyDefaultSalesDateWindow(depStr);
+        if (state.flightId) ensureSalesGraphLoaded(state.flightId, false);
+        syncControlsFromSettings();
+        scheduleRender(10);
+      });
+    });
+
+    const onCustomDateChange = () => {
+      const fromStr = fromIsoInputDate(ui.salesFromInput.value);
+      const toStr = fromIsoInputDate(ui.salesToInput.value);
+      if (!fromStr || !toStr) return;
+      state.salesStartStr = fromStr;
+      state.salesEndStr = toStr;
+      state.salesCustomDatesFlightId = state.flightId;
+      if (state.flightId) ensureSalesGraphLoaded(state.flightId, false);
+      syncControlsFromSettings();
+    };
+
+    ui.salesFromInput.addEventListener("change", onCustomDateChange);
+    ui.salesToInput.addEventListener("change", onCustomDateChange);
+
+    ui.salesRefreshBtn.addEventListener("click", () => {
+      tryRecoverStateFromPage();
+      if (state.flightId) {
+        ensureSalesGraphLoaded(state.flightId, true);
+      }
+    });
+
+    ui.salesCollapseBtn.addEventListener("click", () => {
+      state.settings.salesGraphCollapsed = !state.settings.salesGraphCollapsed;
+      persistSettingsPatch({
+        fields: { salesGraphCollapsed: state.settings.salesGraphCollapsed },
+      });
+      syncControlsFromSettings();
+      scheduleRender(10);
+    });
+  }
+
+  function syncControlsFromSettings() {
+    const cfg = state.settings;
+    if (ui.dock) {
+      ui.owrtBtns.forEach((btn) => {
+        btn.classList.toggle("is-active", btn.getAttribute("data-owrt") === cfg.owrtFilter);
+      });
+      ui.brandSelect.value = cfg.brandFilter;
+      ui.chkNoAgent.checked = !!cfg.excludeRestricted;
+      ui.chkValidDates.checked = !!cfg.onlyValidDates;
+      ui.chkShowUzs.checked = !!cfg.showUzs;
+      ui.chkFullscreen.checked = isLayoutEnabled();
+      ui.chkMatrixOnlyOpen.checked = !!cfg.onlyOpenInMatrix;
+      ui.matrixPanel.hidden = !cfg.matrixOpen;
+      ui.btnToggleMatrix.textContent = cfg.matrixOpen ? "Матрица цен ▴" : "Матрица цен ▾";
+
+      const routeKey = getActiveRouteKey(state.lastModel && state.lastModel.domMeta);
+      const taxes = getTaxesForRoute(routeKey);
+      if (document.activeElement !== ui.taxOwInput) ui.taxOwInput.value = taxes.ow;
+      if (document.activeElement !== ui.taxRtInput) ui.taxRtInput.value = taxes.rt;
+      ui.taxRouteLabel.textContent = routeKey ? `+$ Таксы (${routeKey})` : "+$ Таксы";
+    }
+
+    if (ui.salesCard) {
+      ui.salesGroupSelect.value = cfg.salesGroupBy || "cabin";
+      ui.salesStatusSelect.value = cfg.salesStatusFilter || "ACTIVE";
+      const isCustom = state.salesCustomDatesFlightId && state.salesCustomDatesFlightId === state.flightId;
+      ui.salesRangeBtns.forEach((btn) => {
+        const d = Number(btn.getAttribute("data-srange"));
+        btn.classList.toggle("is-active", !isCustom && d === Number(cfg.salesRangeDays || 30));
+      });
+      if (document.activeElement !== ui.salesFromInput && state.salesStartStr) {
+        ui.salesFromInput.value = toIsoInputDate(state.salesStartStr);
+      }
+      if (document.activeElement !== ui.salesToInput && state.salesEndStr) {
+        ui.salesToInput.value = toIsoInputDate(state.salesEndStr);
+      }
+      const collapsed = !!cfg.salesGraphCollapsed;
+      ui.salesCard.classList.toggle("is-collapsed", collapsed);
+      ui.salesBody.hidden = collapsed;
+      ui.salesCollapseBtn.textContent = collapsed ? "Развернуть ▾" : "Свернуть ▴";
+    }
   }
 
   function bindDockEvents() {
@@ -1902,9 +2444,13 @@
     });
 
     ui.chkFullscreen.addEventListener("change", () => {
-      state.settings.fullscreenMode = ui.chkFullscreen.checked;
+      const enabled = ui.chkFullscreen.checked;
+      state.settings.enableInventoryLayout = enabled;
+      state.settings.fullscreenMode = enabled;
       syncRootClasses();
-      persistSettingsPatch({ fields: { fullscreenMode: ui.chkFullscreen.checked } });
+      persistSettingsPatch({
+        fields: { enableInventoryLayout: enabled, fullscreenMode: enabled },
+      });
       recalcAdaptiveLayout();
     });
 
@@ -1920,7 +2466,6 @@
       if (state.flightId) {
         await fetchFareDetailFallback(state.flightId, state.airlineId || "26", true);
       } else {
-        // Trigger Avtra's own top-right flight refresh button if flight was opened before extension reload
         const nativeRefreshBtn = document.querySelector(
           "#btnRefresh, .refresh-btn, button[title*='Refresh' i], a[title*='Refresh' i]"
         );
@@ -1930,9 +2475,7 @@
       }
     });
 
-    ui.btnCopyTsv.addEventListener("click", () => {
-      copyMatrixAsTsv();
-    });
+    ui.btnCopyTsv.addEventListener("click", copyMatrixAsTsv);
 
     ui.btnToggleMatrix.addEventListener("click", () => {
       state.settings.matrixOpen = !state.settings.matrixOpen;
@@ -1958,6 +2501,237 @@
       scheduleRender(10);
     });
   }
+
+  /* ========================================================================
+   * 6B. SVG CHART RENDERER FOR RATE OF SEAT SALE
+   * ======================================================================== */
+
+  function computeNiceStep(maxVal) {
+    if (maxVal <= 5) return 1;
+    if (maxVal <= 15) return 3;
+    if (maxVal <= 30) return 5;
+    if (maxVal <= 50) return 5;
+    if (maxVal <= 100) return 10;
+    if (maxVal <= 200) return 25;
+    return Math.ceil(maxVal / 6 / 10) * 10;
+  }
+
+  function renderSalesGraphCard(table, rbdModel) {
+    if (!ui.salesCard) return;
+    const gridVisible = !!(table && isElementVisible(document.getElementById(GBOX_ID)));
+
+    if (!isSalesGraphEnabled() || !gridVisible) {
+      ui.salesCard.hidden = true;
+      return;
+    }
+
+    ui.salesCard.hidden = false;
+    syncControlsFromSettings();
+
+    const alloc = state.allocation;
+    const fltNo =
+      (alloc && alloc.flightDesignator) ||
+      (rbdModel && rbdModel.domMeta.flightDesignator) ||
+      "";
+    const route = (rbdModel && rbdModel.routeKey) || "";
+    const depShort = ((rbdModel && rbdModel.depDateStr) || "").split(" ")[0];
+    const titleSuffix = [fltNo, route, depShort].filter(Boolean).join(" · ");
+    ui.salesTitle.textContent = titleSuffix
+      ? `Rate of Seat Sale (${titleSuffix})`
+      : "Rate of Seat Sale";
+
+    if (!state.flightId) {
+      ui.salesKpis.innerHTML =
+        '<span class="avtra-kpi-chip">Нажмите ↻ у рейса для загрузки графика</span>';
+      if (!state.settings.salesGraphCollapsed) {
+        ui.salesChartWrap.innerHTML =
+          '<div class="avtra-sales-empty">Ожидание ID открытого рейса…</div>';
+        ui.salesLegend.innerHTML = "";
+      }
+      return;
+    }
+
+    if (state.loadingSales && !state.salesTuples) {
+      ui.salesKpis.innerHTML = '<span class="avtra-kpi-chip">Загрузка продаж…</span>';
+      if (!state.settings.salesGraphCollapsed) {
+        ui.salesChartWrap.innerHTML =
+          '<div class="avtra-sales-empty">Загрузка данных FLABookingSummary/loadGraph…</div>';
+        ui.salesLegend.innerHTML = "";
+      }
+      return;
+    }
+
+    if (state.lastSalesError && !state.salesTuples) {
+      ui.salesKpis.innerHTML = `<span class="avtra-kpi-chip">Ошибка: ${escapeHtml(
+        state.lastSalesError
+      )}</span>`;
+      if (!state.settings.salesGraphCollapsed) {
+        ui.salesChartWrap.innerHTML = `<div class="avtra-sales-empty">${escapeHtml(
+          state.lastSalesError
+        )}</div>`;
+        ui.salesLegend.innerHTML = "";
+      }
+      return;
+    }
+
+    const salesModel = buildSalesGraphModel(
+      state.salesTuples || [],
+      state.salesStartStr,
+      state.salesEndStr,
+      state.settings.salesGroupBy || "cabin",
+      state.settings.salesStatusFilter || "ACTIVE"
+    );
+    state.lastSalesModel = salesModel;
+
+    if (!salesModel || salesModel.days.length === 0) {
+      ui.salesKpis.innerHTML = "";
+      return;
+    }
+
+    const peakLabel = salesModel.peakDay
+      ? `${salesModel.peakVal} (${salesModel.peakDay.shortLabel})`
+      : "0";
+    ui.salesKpis.innerHTML = `
+      <span class="avtra-kpi-chip">За период: ${salesModel.totalSold} мест</span>
+      <span class="avtra-kpi-chip">Пик: ${escapeHtml(peakLabel)}</span>
+      <span class="avtra-kpi-chip">Посл. день: ${salesModel.lastDaySold}</span>
+    `;
+
+    if (state.settings.salesGraphCollapsed) return;
+
+    // Build responsive crisp SVG line chart matching Avtra Kendo Dataviz style
+    const wrapW = Math.max(560, ui.salesChartWrap.clientWidth || 860);
+    const svgH = 154;
+    const padL = 40;
+    const padR = 14;
+    const padT = 10;
+    const padB = 38;
+    const plotW = wrapW - padL - padR;
+    const plotH = svgH - padT - padB;
+
+    let maxVal = 0;
+    salesModel.series.forEach((s) => {
+      s.values.forEach((v) => {
+        if (v > maxVal) maxVal = v;
+      });
+    });
+    const step = computeNiceStep(maxVal);
+    const yMax = Math.max(step * 2, Math.ceil((maxVal || 5) / step) * step);
+
+    const n = salesModel.days.length;
+    const xAt = (i) => (n <= 1 ? padL + plotW / 2 : padL + (i / (n - 1)) * plotW);
+    const yAt = (val) => padT + plotH - (val / yMax) * plotH;
+
+    let gridSvg = "";
+    for (let yVal = 0; yVal <= yMax; yVal += step) {
+      const y = yAt(yVal).toFixed(1);
+      gridSvg += `
+        <line x1="${padL}" y1="${y}" x2="${padL + plotW}" y2="${y}" stroke="#e2e8f0" stroke-width="1"/>
+        <text x="${padL - 6}" y="${Number(y) + 3.5}" text-anchor="end" font-size="10" fill="#486581">${yVal}</text>
+      `;
+    }
+
+    const labelEvery = n > 60 ? 4 : n > 36 ? 2 : 1;
+    for (let i = 0; i < n; i++) {
+      const x = xAt(i).toFixed(1);
+      gridSvg += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${padT + plotH}" stroke="#f1f5f9" stroke-width="1"/>`;
+      if (i % labelEvery === 0 || i === n - 1) {
+        const lbl = escapeHtml(salesModel.days[i].shortLabel);
+        const ly = padT + plotH + 13;
+        gridSvg += `<text x="${x}" y="${ly}" text-anchor="end" font-size="9.5" fill="#334e68" transform="rotate(-42 ${x} ${ly})">${lbl}</text>`;
+      }
+    }
+
+    // Axis title "Sale"
+    gridSvg += `<text x="11" y="${padT + plotH / 2}" text-anchor="middle" font-size="10" fill="#486581" transform="rotate(-90 11 ${
+      padT + plotH / 2
+    })">Sale</text>`;
+
+    let linesSvg = "";
+    let dotsSvg = "";
+    salesModel.series.forEach((s) => {
+      const pts = s.values.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(" ");
+      linesSvg += `<polyline fill="none" stroke="${s.color}" stroke-width="2" points="${pts}"/>`;
+      s.values.forEach((v, i) => {
+        if (n > 50 && v === 0 && i > 0 && i < n - 1) return;
+        dotsSvg += `<circle cx="${xAt(i).toFixed(1)}" cy="${yAt(v).toFixed(
+          1
+        )}" r="3.2" fill="#ffffff" stroke="${s.color}" stroke-width="1.9"/>`;
+      });
+    });
+
+    // Transparent hover hit-columns for instant day tooltip
+    const colW = n <= 1 ? plotW : plotW / (n - 1);
+    let hitSvg = "";
+    for (let i = 0; i < n; i++) {
+      const cx = xAt(i);
+      const hx = Math.max(padL, cx - colW / 2);
+      const hw = Math.min(padL + plotW - hx, colW);
+      hitSvg += `<rect x="${hx.toFixed(1)}" y="${padT}" width="${Math.max(
+        4,
+        hw
+      ).toFixed(1)}" height="${plotH}" fill="transparent" data-sales-day-idx="${i}" style="cursor:crosshair"/>`;
+    }
+
+    ui.salesChartWrap.innerHTML = `
+      <svg class="avtra-sales-svg" viewBox="0 0 ${wrapW} ${svgH}" preserveAspectRatio="none">
+        ${gridSvg}
+        <rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="none" stroke="#cbd5e1" stroke-width="1"/>
+        ${linesSvg}
+        ${dotsSvg}
+        ${hitSvg}
+      </svg>
+    `;
+
+    ui.salesLegend.innerHTML = salesModel.series
+      .map((s) => {
+        const sum =
+          state.settings.salesGroupBy === "cumulative"
+            ? salesModel.totalSold
+            : s.values.reduce((a, b) => a + b, 0);
+        return `
+          <div class="avtra-legend-item">
+            <span class="avtra-legend-swatch" style="background:${s.color}"></span>
+            <span><strong>${escapeHtml(s.key)}</strong> (${sum})</span>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  function buildSalesDayTooltipHtml(dayIdx) {
+    const sm = state.lastSalesModel;
+    if (!sm || !sm.days[dayIdx]) return "";
+    const slot = sm.days[dayIdx];
+
+    const chEntries = Object.entries(slot.byChannel).sort((a, b) => b[1] - a[1]);
+    const chRows =
+      chEntries.length > 0
+        ? chEntries
+            .map(
+              ([ch, cnt]) =>
+                `<tr><td>${escapeHtml(ch)}</td><td style="text-align:right"><strong>${cnt}</strong></td></tr>`
+            )
+            .join("")
+        : '<tr><td colspan="2">Продаж за этот день нет</td></tr>';
+
+    return `
+      <div class="avtra-tip-hdr">
+        <span>Дата продажи: ${escapeHtml(slot.fullLabel)}</span>
+        <span class="avtra-tip-sub">За день: ${slot.total} · Накоп.: ${slot.cumulative}</span>
+      </div>
+      <table class="avtra-tip-table">
+        <thead>
+          <tr><th>Канал</th><th style="text-align:right">Мест</th></tr>
+        </thead>
+        <tbody>${chRows}</tbody>
+      </table>
+    `;
+  }
+
+  /* ========================================================================
+   * 6C. RBD DOCK & MATRIX RENDERER
+   * ======================================================================== */
 
   const MATRIX_COLUMNS = [
     { key: "rbd", label: "RBD" },
@@ -2057,10 +2831,9 @@
     if (!ui.dock) return;
     const gridVisible = !!(table && isElementVisible(document.getElementById(GBOX_ID)));
 
-    if (!state.settings.enableRbdWidget || !gridVisible) {
+    if (!isRbdPricesEnabled() || !gridVisible) {
       ui.dock.hidden = true;
       if (ui.miniBtn) ui.miniBtn.hidden = true;
-      hideTooltip();
       return;
     }
 
@@ -2163,11 +2936,8 @@
       th.addEventListener("click", () => {
         const clicked = th.getAttribute("data-sort-col");
         if (state.matrixSort.col === clicked) {
-          if (state.matrixSort.dir === "asc") {
-            state.matrixSort.dir = "desc";
-          } else {
-            state.matrixSort = { col: "minActive", dir: "asc" };
-          }
+          if (state.matrixSort.dir === "asc") state.matrixSort.dir = "desc";
+          else state.matrixSort = { col: "minActive", dir: "asc" };
         } else {
           state.matrixSort = { col: clicked, dir: "asc" };
         }
@@ -2246,7 +3016,7 @@
       .join("");
   }
 
-  function buildTooltipHtml(rbdCode) {
+  function buildRbdTooltipHtml(rbdCode) {
     const model = state.lastModel;
     if (!model) return "";
     const entry = model.rbdMap.get(rbdCode);
@@ -2462,6 +3232,7 @@
     const table = document.getElementById(GRID_ID);
     if (!table) {
       if (ui.dock) ui.dock.hidden = true;
+      if (ui.salesCard) ui.salesCard.hidden = true;
       if (ui.miniBtn) ui.miniBtn.hidden = true;
       hideTooltip();
       return;
@@ -2475,6 +3246,7 @@
 
     renderInlineGridPrices(table, model);
     renderDockAndMatrix(table, model);
+    renderSalesGraphCard(table, model);
     recalcAdaptiveLayout();
   }
 
@@ -2487,7 +3259,9 @@
     if (!node) return false;
     const el = node.nodeType === 1 ? node : node.parentElement;
     if (!el) return false;
-    return !!el.closest("#avtra-rbd-dock, #avtra-rbd-mini-btn, #avtra-rbd-tooltip");
+    return !!el.closest(
+      "#avtra-rbd-dock, #avtra-sales-card, #avtra-rbd-mini-btn, #avtra-rbd-tooltip"
+    );
   }
 
   function initDom() {
@@ -2515,9 +3289,13 @@
       });
       resizeObserver.observe(document.documentElement);
     }
-    window.addEventListener("resize", recalcAdaptiveLayout, { passive: true });
+    window.addEventListener("resize", () => {
+      recalcAdaptiveLayout();
+      if (isSalesGraphEnabled() && !state.settings.salesGraphCollapsed) {
+        scheduleRender(120);
+      }
+    }, { passive: true });
 
-    // Live reactivity when user edits AU or toggles Status dropdown inside #tblrbdAllocations
     document.addEventListener(
       "change",
       (e) => {
@@ -2543,29 +3321,43 @@
     );
 
     document.addEventListener("mouseover", (e) => {
-      if (!state.settings.enableRbdWidget || !ui.tooltip) return;
+      if (!ui.tooltip) return;
       const t = e.target && e.target.nodeType === 1 ? e.target : null;
       if (!t) return;
-      const carrier = t.closest(
-        "#tblrbdAllocations td[data-avtra-rbd], #avtra-rbd-dock tbody tr[data-avtra-rbd]"
-      );
-      if (!carrier) {
-        hideTooltip();
-        return;
+
+      // 1. Hover on Sales Graph day column
+      if (isSalesGraphEnabled()) {
+        const dayHit = t.closest("[data-sales-day-idx]");
+        if (dayHit) {
+          const idx = Number(dayHit.getAttribute("data-sales-day-idx"));
+          const html = buildSalesDayTooltipHtml(idx);
+          if (html) {
+            ui.tooltip.innerHTML = html;
+            ui.tooltip.hidden = false;
+            positionTooltip(e.clientX, e.clientY);
+            return;
+          }
+        }
       }
-      const rbd = carrier.getAttribute("data-avtra-rbd");
-      if (!rbd) {
-        hideTooltip();
-        return;
+
+      // 2. Hover on RBD price cell or Matrix row
+      if (isRbdPricesEnabled()) {
+        const carrier = t.closest(
+          "#tblrbdAllocations td[data-avtra-rbd], #avtra-rbd-dock tbody tr[data-avtra-rbd]"
+        );
+        if (carrier) {
+          const rbd = carrier.getAttribute("data-avtra-rbd");
+          const html = rbd ? buildRbdTooltipHtml(rbd) : "";
+          if (html) {
+            ui.tooltip.innerHTML = html;
+            ui.tooltip.hidden = false;
+            positionTooltip(e.clientX, e.clientY);
+            return;
+          }
+        }
       }
-      const html = buildTooltipHtml(rbd);
-      if (!html) {
-        hideTooltip();
-        return;
-      }
-      ui.tooltip.innerHTML = html;
-      ui.tooltip.hidden = false;
-      positionTooltip(e.clientX, e.clientY);
+
+      hideTooltip();
     });
 
     document.addEventListener(
@@ -2595,14 +3387,16 @@
         href: window.location.href,
         loaded: true,
         bridgeReady: state.bridgeReady,
-        widgetEnabled: !!state.settings.enableRbdWidget,
-        fullscreenMode: !!state.settings.fullscreenMode,
+        modules: {
+          enableInventoryLayout: isLayoutEnabled(),
+          enableRbdPrices: isRbdPricesEnabled(),
+          enableSalesGraph: isSalesGraphEnabled(),
+        },
         gridFound: !!table,
         gridVisible: !!(gbox && isElementVisible(gbox)),
         bdivHeightPx: bdiv ? Math.round(bdiv.getBoundingClientRect().height) : null,
         detectedPriceColumn: state.detectedCol,
         detectedPriceColumnReason: state.detectedColReason,
-        gridColumns: getGridColumnMap().list,
         dataSource: state.dataSource,
         flightID: state.flightId,
         airlineID: state.airlineId,
@@ -2615,17 +3409,12 @@
           ? Array.from(model.rbdMap.values()).filter((x) => x.inInventory).length
           : 0,
         totalFaresLoaded: model ? model.rawFaresCount : 0,
-        cheapestOpenRbd:
-          model && model.cheapestOpenRbd && model.cheapestOpenRbd.minActiveFare
-            ? {
-                rbd: model.cheapestOpenRbd.rbd,
-                total: model.cheapestOpenRbd.minActiveFare.totalAmount,
-                currency: model.cheapestOpenRbd.minActiveFare.currencyCode,
-              }
-            : null,
-        activeRouteTaxes: model ? model.taxes : null,
+        salesGraphTuples: state.salesTuples ? state.salesTuples.length : 0,
+        salesGraphSoldTotal: state.lastSalesModel ? state.lastSalesModel.totalSold : 0,
+        salesGraphWindow: `${state.salesStartStr} - ${state.salesEndStr}`,
         cbuRate: state.cbuRate,
         lastFareError: state.lastFareError,
+        lastSalesError: state.lastSalesError,
         recentRequests: state.recentRequests,
       };
     },
@@ -2634,27 +3423,28 @@
       console.table({
         href: s.href,
         bridgeReady: s.bridgeReady,
-        widgetEnabled: s.widgetEnabled,
+        layoutModule: s.modules.enableInventoryLayout,
+        rbdPricesModule: s.modules.enableRbdPrices,
+        salesGraphModule: s.modules.enableSalesGraph,
         gridVisible: s.gridVisible,
         bdivHeightPx: s.bdivHeightPx,
         detectedPriceColumn: `${s.detectedPriceColumn} (${s.detectedPriceColumnReason})`,
-        dataSource: s.dataSource,
         flightID: s.flightID,
         flightDesignator: s.flightDesignator,
-        selectedSegment: s.selectedSegment,
-        inventoryRbdCount: s.inventoryRbdCount,
         totalFaresLoaded: s.totalFaresLoaded,
+        salesGraphSold: `${s.salesGraphSoldTotal} (${s.salesGraphWindow})`,
         cbuRate: s.cbuRate ? `${s.cbuRate.rate} (${s.cbuRate.date})` : "null",
-        recentReqsCount: s.recentRequests.length,
       });
-      if (s.recentRequests.length > 0) {
-        console.table(s.recentRequests);
-      }
+      if (s.recentRequests.length > 0) console.table(s.recentRequests);
       return s;
     },
     refreshFares() {
       tryRecoverStateFromPage();
       return fetchFareDetailFallback(state.flightId, state.airlineId || "26", true);
+    },
+    refreshSales() {
+      tryRecoverStateFromPage();
+      return ensureSalesGraphLoaded(state.flightId, true);
     },
   };
 

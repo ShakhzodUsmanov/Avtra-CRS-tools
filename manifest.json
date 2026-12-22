@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "Avtra CRS Tools — UZS→USD & RBD Prices",
-  "version": "2.0.0",
-  "description": "CRS Admin tools for Centrum Air: Financial Summary Total UZS→USD (CBU rate) and Inventory Allocation RBD final prices, taxes, matrix & adaptive layout.",
+  "name": "Avtra CRS Tools",
+  "version": "2.1.0",
+  "author": "Shakhzod",
+  "description": "CRS Admin tools for Centrum Air by Shakhzod: Financial Total UZS→USD, Inventory RBD Prices & Matrix, Adaptive Layout, and Sales Graph.",
   "permissions": ["storage", "alarms"],
   "host_permissions": [
     "https://cbu.uz/*",

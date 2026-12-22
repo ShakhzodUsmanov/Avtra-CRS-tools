@@ -12,28 +12,65 @@
   let currentRate = null;
   let scanTimer = null;
   let moduleEnabled = true;
+  let domObserver = null;
+  let scanIntervalId = null;
+  let rateIntervalId = null;
+
+  function isContextValid() {
+    try {
+      return !!(typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id);
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function teardownOnInvalidContext() {
+    clearTimeout(scanTimer);
+    if (scanIntervalId) clearInterval(scanIntervalId);
+    if (rateIntervalId) clearInterval(rateIntervalId);
+    if (domObserver) domObserver.disconnect();
+    scanIntervalId = null;
+    rateIntervalId = null;
+    domObserver = null;
+  }
 
   function requestRate() {
-    chrome.runtime.sendMessage({ type: "GET_USD_RATE" }, (response) => {
-      if (chrome.runtime.lastError) return;
-      if (response && response.ok && response.rateInfo) {
-        currentRate = response.rateInfo;
-        scan();
-      }
-    });
+    if (!isContextValid()) {
+      teardownOnInvalidContext();
+      return;
+    }
+    try {
+      chrome.runtime.sendMessage({ type: "GET_USD_RATE" }, (response) => {
+        if (!isContextValid() || chrome.runtime.lastError) return;
+        if (response && response.ok && response.rateInfo) {
+          currentRate = response.rateInfo;
+          scan();
+        }
+      });
+    } catch (_e) {
+      teardownOnInvalidContext();
+    }
   }
 
   function loadEnabledFlag() {
-    chrome.storage.local.get(SETTINGS_KEY, (stored) => {
-      if (chrome.runtime.lastError) return;
-      const cfg = stored && stored[SETTINGS_KEY];
-      moduleEnabled = !cfg || cfg.enableRevenueUsd !== false;
-      if (!moduleEnabled) {
-        clearBadges();
-      } else {
-        scan();
-      }
-    });
+    if (!isContextValid()) {
+      teardownOnInvalidContext();
+      return;
+    }
+    try {
+      chrome.storage.local.get(SETTINGS_KEY, (stored) => {
+        if (!isContextValid() || chrome.runtime.lastError) return;
+        const cfg = stored && stored[SETTINGS_KEY];
+        moduleEnabled = !cfg || cfg.enableRevenueUsd !== false;
+        if (!moduleEnabled) {
+          clearBadges();
+        } else {
+          scan();
+        }
+      });
+    } catch (_e) {
+      teardownOnInvalidContext();
+    }
   }
 
   function clearBadges() {
@@ -117,6 +154,10 @@
   }
 
   function scan() {
+    if (!isContextValid()) {
+      teardownOnInvalidContext();
+      return;
+    }
     if (!moduleEnabled) return;
     const cells = document.querySelectorAll(REVENUE_CELL_SELECTOR);
     cells.forEach((cell) => {
@@ -127,6 +168,10 @@
   }
 
   function scheduleScan(mutations) {
+    if (!isContextValid()) {
+      teardownOnInvalidContext();
+      return;
+    }
     if (!moduleEnabled) return;
     if (Array.isArray(mutations)) {
       const hasExternalMutation = mutations.some((m) => {
@@ -148,35 +193,41 @@
   }
 
   function init() {
+    if (!isContextValid()) return;
     injectStyle();
     loadEnabledFlag();
     requestRate();
     scan();
 
-    chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== "local") return;
-      if (changes.usdRateCache && changes.usdRateCache.newValue) {
-        currentRate = changes.usdRateCache.newValue;
-        scan();
-      }
-      if (changes[SETTINGS_KEY]) {
-        const nextCfg = changes[SETTINGS_KEY].newValue;
-        const nextEnabled = !nextCfg || nextCfg.enableRevenueUsd !== false;
-        if (nextEnabled !== moduleEnabled) {
-          moduleEnabled = nextEnabled;
-          if (!moduleEnabled) clearBadges();
-          else scan();
+    try {
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (!isContextValid() || area !== "local") return;
+        if (changes.usdRateCache && changes.usdRateCache.newValue) {
+          currentRate = changes.usdRateCache.newValue;
+          scan();
         }
-      }
-    });
-
-    if (document.body) {
-      const observer = new MutationObserver(scheduleScan);
-      observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+        if (changes[SETTINGS_KEY]) {
+          const nextCfg = changes[SETTINGS_KEY].newValue;
+          const nextEnabled = !nextCfg || nextCfg.enableRevenueUsd !== false;
+          if (nextEnabled !== moduleEnabled) {
+            moduleEnabled = nextEnabled;
+            if (!moduleEnabled) clearBadges();
+            else scan();
+          }
+        }
+      });
+    } catch (_e) {
+      teardownOnInvalidContext();
+      return;
     }
 
-    setInterval(scan, 5000);
-    setInterval(requestRate, 5 * 60 * 1000);
+    if (document.body) {
+      domObserver = new MutationObserver(scheduleScan);
+      domObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+    }
+
+    scanIntervalId = setInterval(scan, 5000);
+    rateIntervalId = setInterval(requestRate, 5 * 60 * 1000);
   }
 
   if (document.readyState === "loading") {

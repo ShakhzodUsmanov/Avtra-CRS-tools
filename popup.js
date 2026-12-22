@@ -6,7 +6,9 @@
   const elRateMeta = document.getElementById("rateMeta");
   const btnRefreshRate = document.getElementById("btnRefreshRate");
   const chkRevenueUsd = document.getElementById("chkRevenueUsd");
-  const chkRbdWidget = document.getElementById("chkRbdWidget");
+  const chkInvLayout = document.getElementById("chkInvLayout");
+  const chkRbdPrices = document.getElementById("chkRbdPrices");
+  const chkSalesGraph = document.getElementById("chkSalesGraph");
   const inpDefOw = document.getElementById("inpDefOw");
   const inpDefRt = document.getElementById("inpDefRt");
   const btnSaveDefaults = document.getElementById("btnSaveDefaults");
@@ -40,9 +42,10 @@
 
   function renderRoutes(routeTaxes) {
     elRoutesList.textContent = "";
-    const entries = routeTaxes && typeof routeTaxes === "object"
-      ? Object.entries(routeTaxes).sort(([a], [b]) => a.localeCompare(b))
-      : [];
+    const entries =
+      routeTaxes && typeof routeTaxes === "object"
+        ? Object.entries(routeTaxes).sort(([a], [b]) => a.localeCompare(b))
+        : [];
 
     btnClearRoutes.disabled = entries.length === 0;
     if (entries.length === 0) {
@@ -81,7 +84,7 @@
 
   async function getSettings() {
     const stored = await chrome.storage.local.get(SETTINGS_KEY);
-    return (stored && stored[SETTINGS_KEY] && typeof stored[SETTINGS_KEY] === "object")
+    return stored && stored[SETTINGS_KEY] && typeof stored[SETTINGS_KEY] === "object"
       ? stored[SETTINGS_KEY]
       : {};
   }
@@ -95,7 +98,8 @@
 
   async function removeRoute(route) {
     const next = await updateSettings((cfg) => {
-      const map = cfg.routeTaxes && typeof cfg.routeTaxes === "object" ? { ...cfg.routeTaxes } : {};
+      const map =
+        cfg.routeTaxes && typeof cfg.routeTaxes === "object" ? { ...cfg.routeTaxes } : {};
       delete map[route];
       cfg.routeTaxes = map;
       return cfg;
@@ -104,13 +108,28 @@
     showToast(`Маршрут ${route} сброшен`);
   }
 
+  function resolveLayoutEnabled(cfg) {
+    if (typeof cfg.enableInventoryLayout === "boolean") return cfg.enableInventoryLayout;
+    if (typeof cfg.fullscreenMode === "boolean") return cfg.fullscreenMode;
+    return true;
+  }
+
+  function resolveRbdPricesEnabled(cfg) {
+    if (typeof cfg.enableRbdPrices === "boolean") return cfg.enableRbdPrices;
+    if (typeof cfg.enableRbdWidget === "boolean") return cfg.enableRbdWidget;
+    return true;
+  }
+
   async function init() {
     const stored = await chrome.storage.local.get([SETTINGS_KEY, RATE_KEY]);
     const cfg = stored[SETTINGS_KEY] || {};
     renderRate(stored[RATE_KEY] || null);
 
     chkRevenueUsd.checked = cfg.enableRevenueUsd !== false;
-    chkRbdWidget.checked = cfg.enableRbdWidget !== false;
+    chkInvLayout.checked = resolveLayoutEnabled(cfg);
+    chkRbdPrices.checked = resolveRbdPricesEnabled(cfg);
+    chkSalesGraph.checked = cfg.enableSalesGraph !== false;
+
     inpDefOw.value = Number(cfg.defaultTaxes && cfg.defaultTaxes.ow) || 0;
     inpDefRt.value = Number(cfg.defaultTaxes && cfg.defaultTaxes.rt) || 0;
     renderRoutes(cfg.routeTaxes);
@@ -127,15 +146,33 @@
       cfg.enableRevenueUsd = chkRevenueUsd.checked;
       return cfg;
     });
-    showToast("Настройка сохранена");
+    showToast("Модуль UZS → USD обновлён");
   });
 
-  chkRbdWidget.addEventListener("change", async () => {
+  chkInvLayout.addEventListener("change", async () => {
     await updateSettings((cfg) => {
-      cfg.enableRbdWidget = chkRbdWidget.checked;
+      cfg.enableInventoryLayout = chkInvLayout.checked;
+      cfg.fullscreenMode = chkInvLayout.checked;
       return cfg;
     });
-    showToast("Настройка сохранена");
+    showToast("Адаптивная высота обновлена");
+  });
+
+  chkRbdPrices.addEventListener("change", async () => {
+    await updateSettings((cfg) => {
+      cfg.enableRbdPrices = chkRbdPrices.checked;
+      cfg.enableRbdWidget = chkRbdPrices.checked;
+      return cfg;
+    });
+    showToast("Модуль цен RBD обновлён");
+  });
+
+  chkSalesGraph.addEventListener("change", async () => {
+    await updateSettings((cfg) => {
+      cfg.enableSalesGraph = chkSalesGraph.checked;
+      return cfg;
+    });
+    showToast("График продаж обновлён");
   });
 
   btnSaveDefaults.addEventListener("click", async () => {

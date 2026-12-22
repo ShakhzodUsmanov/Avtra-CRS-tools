@@ -8,7 +8,7 @@
 <body>
   <header class="hdr">
     <div class="hdr-title">Avtra CRS Tools</div>
-    <span class="hdr-ver">v2.0</span>
+    <span class="hdr-ver">v2.1</span>
   </header>
 
   <section class="card">
@@ -23,14 +23,38 @@
   </section>
 
   <section class="card">
-    <div class="card-label">Модули расширения</div>
+    <div class="card-label">Модули (включаются по отдельности)</div>
+
     <label class="toggle-row">
       <input type="checkbox" id="chkRevenueUsd" checked>
-      <span>UZS → USD на Financial Summary (Total)</span>
+      <span class="toggle-text">
+        <strong>Financial: UZS → USD (Total)</strong>
+        <small>Конвертация выручки по курсу ЦБУ</small>
+      </span>
     </label>
+
     <label class="toggle-row">
-      <input type="checkbox" id="chkRbdWidget" checked>
-      <span>RBD-цены, матрица и адаптация на Inventory</span>
+      <input type="checkbox" id="chkInvLayout" checked>
+      <span class="toggle-text">
+        <strong>Inventory: Адаптивная высота таблиц</strong>
+        <small>Растягивание таблицы RBD на свободный экран</small>
+      </span>
+    </label>
+
+    <label class="toggle-row">
+      <input type="checkbox" id="chkRbdPrices" checked>
+      <span class="toggle-text">
+        <strong>Inventory: Цены RBD, таксы и матрица</strong>
+        <small>Итоговые тарифы напротив классов и TSV-экспорт</small>
+      </span>
+    </label>
+
+    <label class="toggle-row">
+      <input type="checkbox" id="chkSalesGraph" checked>
+      <span class="toggle-text">
+        <strong>Inventory: График продаж (из Network)</strong>
+        <small>Rate of Seat Sale открытого рейса по датам бронирования</small>
+      </span>
     </label>
   </section>
 
@@ -62,6 +86,7 @@
   </section>
 
   <div id="statusToast" class="toast" hidden></div>
+  <footer class="ftr">Author: Shakhzod</footer>
   <script src="popup.js"></script>
 </body>
 </html>
