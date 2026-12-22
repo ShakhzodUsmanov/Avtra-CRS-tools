@@ -1,0 +1,597 @@
+/* ==========================================================================
+   Avtra CRS Tools — Inventory Allocation RBD Prices, Matrix & Adaptive Layout
+   Scoped strictly to #tblrbdAllocations[data-*] and #avtra-rbd-* elements
+   ========================================================================== */
+
+/* Inline non-destructive RBD price pill (::before in CNT column, ::after in RBD fallback) */
+html.avtra-rbd-enabled #tblrbdAllocations td[data-avtra-price]:not([data-avtra-price=""]) {
+  white-space: nowrap !important;
+}
+
+html.avtra-rbd-enabled #tblrbdAllocations td[data-avtra-price][data-avtra-pos="before"]:not([data-avtra-price=""])::before,
+html.avtra-rbd-enabled #tblrbdAllocations td[data-avtra-price]:not([data-avtra-pos="before"]):not([data-avtra-price=""])::after {
+  content: attr(data-avtra-price);
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: #edf4fc;
+  border: 1px solid #b9d3ee;
+  color: #134679;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  vertical-align: middle;
+  pointer-events: none;
+}
+
+html.avtra-rbd-enabled #tblrbdAllocations td[data-avtra-price][data-avtra-pos="before"]:not([data-avtra-price=""])::before {
+  margin-right: 6px;
+}
+
+html.avtra-rbd-enabled #tblrbdAllocations td[data-avtra-price]:not([data-avtra-pos="before"]):not([data-avtra-price=""])::after {
+  margin-left: 6px;
+}
+
+html.avtra-rbd-enabled #tblrbdAllocations td[data-avtra-price][data-avtra-cheapest="1"][data-avtra-pos="before"]:not([data-avtra-price=""])::before,
+html.avtra-rbd-enabled #tblrbdAllocations td[data-avtra-price][data-avtra-cheapest="1"]:not([data-avtra-pos="before"]):not([data-avtra-price=""])::after {
+  background: #e3f7ec;
+  border-color: #5ec289;
+  color: #116332;
+  box-shadow: 0 0 0 1px rgba(17, 99, 50, 0.08);
+}
+
+html.avtra-rbd-enabled #tblrbdAllocations td[data-avtra-price][data-avtra-closed="1"][data-avtra-pos="before"]:not([data-avtra-price=""])::before,
+html.avtra-rbd-enabled #tblrbdAllocations td[data-avtra-price][data-avtra-closed="1"]:not([data-avtra-pos="before"]):not([data-avtra-price=""])::after {
+  background: #f3f5f7;
+  border-color: #d5dce4;
+  color: #7c8b9b;
+  font-weight: 500;
+}
+
+/* Adaptive height helpers when fullscreen mode is active */
+html.avtra-rbd-enabled.avtra-rbd-fullscreen #gbox_tblrbdAllocations,
+html.avtra-rbd-enabled.avtra-rbd-fullscreen #gview_tblrbdAllocations {
+  height: auto !important;
+  max-height: none !important;
+}
+
+html.avtra-rbd-enabled.avtra-rbd-fullscreen .avtra-upper-bdiv-compact {
+  height: auto !important;
+  max-height: 120px !important;
+  overflow-y: auto !important;
+}
+
+/* Full-width Dock container directly below #gbox_tblrbdAllocations */
+#avtra-rbd-dock {
+  display: block !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  clear: both !important;
+  float: none !important;
+  box-sizing: border-box !important;
+  margin: 6px 0 !important;
+  padding: 0 !important;
+  background: #f5f8fc !important;
+  border: 1px solid #c5d6e8 !important;
+  border-left: 3px solid #1c60a4 !important;
+  border-radius: 4px !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif !important;
+  font-size: 12px !important;
+  line-height: 1.35 !important;
+  color: #1c2d40 !important;
+  font-variant-numeric: tabular-nums !important;
+  box-shadow: 0 1px 3px rgba(16, 42, 67, 0.08) !important;
+}
+
+#avtra-rbd-dock[hidden],
+#avtra-rbd-mini-btn[hidden],
+#avtra-rbd-tooltip[hidden],
+#avtra-rbd-dock [hidden] {
+  display: none !important;
+}
+
+#avtra-rbd-dock *,
+#avtra-rbd-dock *::before,
+#avtra-rbd-dock *::after {
+  box-sizing: border-box !important;
+}
+
+/* Strict reset against Avtra / Bootstrap 2 global form & button styles */
+#avtra-rbd-dock label,
+#avtra-rbd-dock input,
+#avtra-rbd-dock select,
+#avtra-rbd-dock button {
+  margin: 0 !important;
+  float: none !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif !important;
+  font-size: 11.5px !important;
+  line-height: 1.2 !important;
+  font-variant-numeric: tabular-nums !important;
+  min-height: 0 !important;
+  box-shadow: none !important;
+  text-shadow: none !important;
+}
+
+#avtra-rbd-dock button {
+  width: auto !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  white-space: nowrap !important;
+}
+
+.avtra-dock-bar {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  gap: 6px 8px !important;
+  padding: 5px 8px !important;
+  width: 100% !important;
+}
+
+/* Flight badge */
+.avtra-flight-badge {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  padding: 3px 8px !important;
+  background: #164c82 !important;
+  color: #ffffff !important;
+  border-radius: 3px !important;
+  font-weight: 600 !important;
+  font-size: 11.5px !important;
+  white-space: nowrap !important;
+}
+
+.avtra-flight-dtd {
+  padding: 1px 5px !important;
+  border-radius: 2px !important;
+  background: rgba(255, 255, 255, 0.22) !important;
+  font-size: 10.5px !important;
+  font-weight: 600 !important;
+}
+
+.avtra-status-pill {
+  display: inline-flex !important;
+  align-items: center !important;
+  padding: 3px 7px !important;
+  border-radius: 3px !important;
+  background: #e3f7ec !important;
+  border: 1px solid #8bd4aa !important;
+  color: #116332 !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  white-space: nowrap !important;
+}
+
+.avtra-status-pill.is-muted {
+  background: #eef2f6 !important;
+  border-color: #cbd5e1 !important;
+  color: #52667a !important;
+}
+
+/* Segmented button group (OW / RT / OW+RT) */
+.avtra-seg-group {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  border: 1px solid #b8cce0 !important;
+  border-radius: 3px !important;
+  overflow: hidden !important;
+  background: #ffffff !important;
+}
+
+#avtra-rbd-dock .avtra-seg-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  padding: 2px 8px !important;
+  border: none !important;
+  border-right: 1px solid #d7e3ef !important;
+  border-radius: 0 !important;
+  background: #ffffff !important;
+  color: #334e68 !important;
+  cursor: pointer !important;
+  font-weight: 500 !important;
+  height: 24px !important;
+}
+
+#avtra-rbd-dock .avtra-seg-btn:last-child {
+  border-right: none !important;
+}
+
+#avtra-rbd-dock .avtra-seg-btn:hover {
+  background: #eef5fc !important;
+}
+
+#avtra-rbd-dock .avtra-seg-btn.is-active {
+  background: #1c60a4 !important;
+  color: #ffffff !important;
+  font-weight: 600 !important;
+}
+
+/* Select dropdowns & numeric inputs */
+#avtra-rbd-dock select.avtra-ctrl-select {
+  display: inline-block !important;
+  width: auto !important;
+  min-width: 96px !important;
+  height: 24px !important;
+  padding: 2px 6px !important;
+  border: 1px solid #b8cce0 !important;
+  border-radius: 3px !important;
+  background: #ffffff !important;
+  color: #1b2a3d !important;
+}
+
+.avtra-tax-group {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  gap: 4px !important;
+  padding: 1px 6px !important;
+  height: 24px !important;
+  background: #ffffff !important;
+  border: 1px solid #b8cce0 !important;
+  border-radius: 3px !important;
+}
+
+.avtra-tax-group span {
+  font-size: 11px !important;
+  color: #486581 !important;
+  font-weight: 600 !important;
+  white-space: nowrap !important;
+}
+
+#avtra-rbd-dock input.avtra-tax-input {
+  display: inline-block !important;
+  width: 52px !important;
+  min-width: 52px !important;
+  height: 18px !important;
+  padding: 1px 4px !important;
+  border: 1px solid #cbd5e1 !important;
+  border-radius: 2px !important;
+  background: #f8fafc !important;
+  color: #102a43 !important;
+  text-align: right !important;
+  font-weight: 600 !important;
+}
+
+#avtra-rbd-dock input.avtra-tax-input:focus {
+  outline: none !important;
+  border-color: #1c60a4 !important;
+  background: #ffffff !important;
+}
+
+/* Checkboxes */
+#avtra-rbd-dock label.avtra-chk {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  width: auto !important;
+  gap: 4px !important;
+  cursor: pointer !important;
+  user-select: none !important;
+  color: #243b53 !important;
+  font-weight: 500 !important;
+  white-space: nowrap !important;
+}
+
+#avtra-rbd-dock label.avtra-chk input[type="checkbox"] {
+  width: 13px !important;
+  height: 13px !important;
+  accent-color: #1c60a4 !important;
+}
+
+/* Action buttons */
+.avtra-dock-actions {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 5px !important;
+  margin-left: auto !important;
+}
+
+#avtra-rbd-dock button.avtra-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 4px !important;
+  height: 24px !important;
+  padding: 2px 8px !important;
+  border: 1px solid #b4c8dd !important;
+  border-radius: 3px !important;
+  background: #ffffff !important;
+  color: #164c82 !important;
+  font-weight: 600 !important;
+  cursor: pointer !important;
+}
+
+#avtra-rbd-dock button.avtra-btn:hover {
+  background: #e8f1fb !important;
+  border-color: #8fb2d6 !important;
+}
+
+#avtra-rbd-dock button.avtra-btn.avtra-btn-primary {
+  background: #1c60a4 !important;
+  border-color: #164c82 !important;
+  color: #ffffff !important;
+}
+
+#avtra-rbd-dock button.avtra-btn.avtra-btn-primary:hover {
+  background: #154b80 !important;
+}
+
+#avtra-rbd-dock button.avtra-btn.avtra-btn-icon {
+  padding: 2px 7px !important;
+  color: #486581 !important;
+}
+
+/* Minimized floating pill button */
+#avtra-rbd-mini-btn {
+  position: fixed !important;
+  right: 16px !important;
+  bottom: 52px !important;
+  z-index: 9500 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  width: auto !important;
+  padding: 5px 11px !important;
+  background: #164c82 !important;
+  color: #ffffff !important;
+  border: 1px solid #0f3863 !important;
+  border-radius: 16px !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif !important;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  font-variant-numeric: tabular-nums !important;
+  cursor: pointer !important;
+  white-space: nowrap !important;
+  box-shadow: 0 2px 8px rgba(15, 56, 99, 0.28) !important;
+}
+
+#avtra-rbd-mini-btn:hover {
+  background: #1c60a4 !important;
+}
+
+/* Expandable RBD Price Matrix */
+.avtra-matrix-panel {
+  border-top: 1px solid #d0deec !important;
+  background: #ffffff !important;
+  padding: 6px 8px 8px !important;
+  width: 100% !important;
+}
+
+.avtra-matrix-toolbar {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 8px !important;
+  margin-bottom: 6px !important;
+}
+
+.avtra-matrix-toolbar-left {
+  display: flex !important;
+  align-items: center !important;
+  gap: 10px !important;
+}
+
+#avtra-rbd-dock input.avtra-search-input {
+  width: 180px !important;
+  height: 23px !important;
+  padding: 2px 7px !important;
+  border: 1px solid #b8cce0 !important;
+  border-radius: 3px !important;
+  background: #f8fafc !important;
+  color: #102a43 !important;
+}
+
+#avtra-rbd-dock input.avtra-search-input:focus {
+  outline: none !important;
+  border-color: #1c60a4 !important;
+  background: #ffffff !important;
+}
+
+.avtra-matrix-meta {
+  font-size: 11px !important;
+  color: #627d98 !important;
+}
+
+.avtra-matrix-scroll {
+  max-height: min(240px, 32vh) !important;
+  overflow: auto !important;
+  border: 1px solid #d8e2ec !important;
+  border-radius: 3px !important;
+}
+
+#avtra-rbd-dock table.avtra-matrix-table {
+  width: 100% !important;
+  border-collapse: collapse !important;
+  font-size: 11.5px !important;
+  font-variant-numeric: tabular-nums !important;
+}
+
+#avtra-rbd-dock table.avtra-matrix-table thead th {
+  position: sticky !important;
+  top: 0 !important;
+  z-index: 2 !important;
+  background: #eaf1f8 !important;
+  color: #1f3a56 !important;
+  font-weight: 700 !important;
+  padding: 5px 6px !important;
+  border-bottom: 1px solid #c5d6e8 !important;
+  border-right: 1px solid #dce6f1 !important;
+  text-align: right !important;
+  white-space: nowrap !important;
+  cursor: pointer !important;
+  user-select: none !important;
+}
+
+#avtra-rbd-dock table.avtra-matrix-table thead th:first-child,
+#avtra-rbd-dock table.avtra-matrix-table thead th:nth-child(3),
+#avtra-rbd-dock table.avtra-matrix-table thead th:nth-child(4),
+#avtra-rbd-dock table.avtra-matrix-table thead th:last-child {
+  text-align: center !important;
+}
+
+#avtra-rbd-dock table.avtra-matrix-table thead th:hover {
+  background: #dce9f6 !important;
+}
+
+#avtra-rbd-dock table.avtra-matrix-table tbody td {
+  padding: 4px 6px !important;
+  border-bottom: 1px solid #edf2f7 !important;
+  border-right: 1px solid #f0f4f8 !important;
+  text-align: right !important;
+  white-space: nowrap !important;
+  vertical-align: middle !important;
+}
+
+#avtra-rbd-dock table.avtra-matrix-table tbody td.col-center {
+  text-align: center !important;
+}
+
+#avtra-rbd-dock table.avtra-matrix-table tbody tr:hover {
+  background: #f3f8fe !important;
+}
+
+#avtra-rbd-dock table.avtra-matrix-table tbody tr.is-closed {
+  opacity: 0.58 !important;
+  background: #fafbfc !important;
+}
+
+#avtra-rbd-dock table.avtra-matrix-table tbody tr.is-cheapest-open {
+  background: #e9f9ef !important;
+}
+
+#avtra-rbd-dock table.avtra-matrix-table tbody tr.is-cheapest-open:hover {
+  background: #dcf5e6 !important;
+}
+
+.avtra-rbd-code {
+  font-weight: 700 !important;
+  color: #102a43 !important;
+}
+
+.avtra-min-tag {
+  display: inline-block !important;
+  margin-left: 4px !important;
+  padding: 0 4px !important;
+  border-radius: 2px !important;
+  background: #137a3e !important;
+  color: #ffffff !important;
+  font-size: 9.5px !important;
+  font-weight: 700 !important;
+  vertical-align: middle !important;
+}
+
+.avtra-st-badge {
+  display: inline-block !important;
+  padding: 1px 5px !important;
+  border-radius: 3px !important;
+  font-size: 10.5px !important;
+  font-weight: 700 !important;
+}
+
+.avtra-st-open {
+  background: #e3f7ec !important;
+  color: #116332 !important;
+  border: 1px solid #96dbae !important;
+}
+
+.avtra-st-closed {
+  background: #f1f5f9 !important;
+  color: #64748b !important;
+  border: 1px solid #cbd5e1 !important;
+}
+
+.avtra-st-na {
+  background: #fff8eb !important;
+  color: #9c6514 !important;
+  border: 1px solid #f3d19e !important;
+}
+
+.avtra-uzs-sub {
+  display: block !important;
+  font-size: 10px !important;
+  color: #627d98 !important;
+  font-weight: 500 !important;
+}
+
+.avtra-cell-empty {
+  color: #b0bec5 !important;
+}
+
+/* Floating rich fare breakdown tooltip */
+#avtra-rbd-tooltip {
+  position: fixed !important;
+  z-index: 99999 !important;
+  max-width: 540px !important;
+  padding: 8px 10px !important;
+  background: #102338 !important;
+  color: #f0f4f8 !important;
+  border: 1px solid #2b4c6f !important;
+  border-radius: 5px !important;
+  box-shadow: 0 6px 20px rgba(9, 22, 38, 0.36) !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif !important;
+  font-size: 11.5px !important;
+  line-height: 1.4 !important;
+  font-variant-numeric: tabular-nums !important;
+  pointer-events: none !important;
+}
+
+.avtra-tip-hdr {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 10px !important;
+  padding-bottom: 5px !important;
+  margin-bottom: 5px !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14) !important;
+  font-weight: 700 !important;
+  color: #ffffff !important;
+}
+
+.avtra-tip-sub {
+  font-size: 10.5px !important;
+  font-weight: 500 !important;
+  color: #9fb3c8 !important;
+}
+
+.avtra-tip-table {
+  width: 100% !important;
+  border-collapse: collapse !important;
+  font-size: 11px !important;
+}
+
+.avtra-tip-table th {
+  text-align: left !important;
+  color: #8bb4de !important;
+  font-weight: 600 !important;
+  padding: 2px 6px 3px 0 !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1) !important;
+}
+
+.avtra-tip-table td {
+  padding: 2px 6px 2px 0 !important;
+  color: #e6eef8 !important;
+  white-space: nowrap !important;
+}
+
+.avtra-tip-table tr.is-filtered td {
+  color: #829ab1 !important;
+  text-decoration: line-through !important;
+}
+
+.avtra-tip-note {
+  margin-top: 5px !important;
+  padding-top: 4px !important;
+  border-top: 1px solid rgba(255, 255, 255, 0.1) !important;
+  font-size: 10.5px !important;
+  color: #9fb3c8 !important;
+}

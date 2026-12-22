@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>Avtra CRS Tools</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="hdr">
+    <div class="hdr-title">Avtra CRS Tools</div>
+    <span class="hdr-ver">v2.0</span>
+  </header>
+
+  <section class="card">
+    <div class="card-head">
+      <span class="card-label">Курс ЦБ Узбекистана (USD)</span>
+      <button id="btnRefreshRate" class="btn-link" type="button">Обновить</button>
+    </div>
+    <div class="rate-row">
+      <span id="rateValue" class="rate-val">—</span>
+      <span id="rateMeta" class="rate-meta">Загрузка…</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-label">Модули расширения</div>
+    <label class="toggle-row">
+      <input type="checkbox" id="chkRevenueUsd" checked>
+      <span>UZS → USD на Financial Summary (Total)</span>
+    </label>
+    <label class="toggle-row">
+      <input type="checkbox" id="chkRbdWidget" checked>
+      <span>RBD-цены, матрица и адаптация на Inventory</span>
+    </label>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <span class="card-label">Таксы по умолчанию ($ USD)</span>
+    </div>
+    <div class="tax-defaults">
+      <label>
+        <span>OW +$</span>
+        <input type="number" id="inpDefOw" min="0" step="0.5" value="0">
+      </label>
+      <label>
+        <span>RT +$</span>
+        <input type="number" id="inpDefRt" min="0" step="0.5" value="0">
+      </label>
+      <button id="btnSaveDefaults" class="btn-primary" type="button">Сохранить</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <span class="card-label">Сохранённые таксы по маршрутам</span>
+      <button id="btnClearRoutes" class="btn-danger-link" type="button">Сбросить все</button>
+    </div>
+    <div id="routesList" class="routes-list">
+      <div class="empty-note">Пока нет сохранённых маршрутов</div>
+    </div>
+  </section>
+
+  <div id="statusToast" class="toast" hidden></div>
+  <script src="popup.js"></script>
+</body>
+</html>

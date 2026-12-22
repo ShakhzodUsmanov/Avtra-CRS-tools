@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "Avtra CRS Tools — UZS→USD & RBD Prices",
+  "version": "2.0.0",
+  "description": "CRS Admin tools for Centrum Air: Financial Summary Total UZS→USD (CBU rate) and Inventory Allocation RBD final prices, taxes, matrix & adaptive layout.",
+  "permissions": ["storage", "alarms"],
+  "host_permissions": [
+    "https://cbu.uz/*",
+    "https://booking.centrum-air.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Avtra CRS Tools",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://booking.centrum-air.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://booking.centrum-air.com/admin/inventory*",
+        "https://booking.centrum-air.com/admin/invAlloc*"
+      ],
+      "css": ["inventory_rbd_prices.css"],
+      "js": ["inventory_bridge.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://booking.centrum-air.com/admin/inventory*",
+        "https://booking.centrum-air.com/admin/invAlloc*"
+      ],
+      "js": ["inventory_rbd_prices.js"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    }
+  ]
+}
