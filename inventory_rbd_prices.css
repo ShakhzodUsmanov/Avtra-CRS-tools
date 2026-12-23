@@ -2,7 +2,7 @@
    Avtra CRS Tools — Inventory Allocation:
    1) Adaptive Layout (html.avtra-inv-layout-on)
    2) RBD Prices & Matrix (html.avtra-rbd-prices-on, #avtra-rbd-dock)
-   3) Rate of Seat Sale Graph (#avtra-sales-card)
+   3) Analytics Row: 2/3 Rate of Seat Sale (#avtra-sales-card) + 1/3 Financial (#avtra-fin-card)
    ========================================================================== */
 
 /* 1. Inline non-destructive RBD price pill (active ONLY when avtra-rbd-prices-on) */
@@ -62,20 +62,43 @@ html.avtra-inv-layout-on #gview_tblrbdAllocations {
 
 html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
   height: auto !important;
-  max-height: 120px !important;
+  max-height: 118px !important;
   overflow-y: auto !important;
 }
 
-/* Shared container resets for #avtra-rbd-dock and #avtra-sales-card */
-#avtra-rbd-dock,
-#avtra-sales-card {
-  display: block !important;
+/* Analytics horizontal split row: 2/3 Sales Graph + 1/3 Financial Summary */
+#avtra-analytics-row {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: stretch !important;
+  gap: 8px !important;
   width: 100% !important;
   max-width: 100% !important;
   clear: both !important;
   float: none !important;
   box-sizing: border-box !important;
-  margin: 5px 0 !important;
+  margin: 6px 0 0 0 !important;
+}
+
+/* Non-collapsing spacer below widgets so Avtra's negative-margin bottom buttons never touch cards */
+#avtra-bottom-spacer {
+  display: block !important;
+  width: 100% !important;
+  height: 22px !important;
+  clear: both !important;
+  float: none !important;
+  pointer-events: none !important;
+}
+
+#avtra-bottom-spacer[hidden] {
+  display: none !important;
+}
+
+/* Shared container resets */
+#avtra-rbd-dock,
+#avtra-sales-card,
+#avtra-fin-card {
+  box-sizing: border-box !important;
   padding: 0 !important;
   background: #f5f8fc !important;
   border: 1px solid #c5d6e8 !important;
@@ -89,26 +112,59 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
   box-shadow: 0 1px 3px rgba(16, 42, 67, 0.08) !important;
 }
 
+#avtra-rbd-dock {
+  display: block !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  clear: both !important;
+  float: none !important;
+  margin: 5px 0 !important;
+}
+
 #avtra-sales-card {
+  flex: 2 1 0% !important;
+  min-width: 0 !important;
+  margin: 0 !important;
   border-left-color: #2176bd !important;
   background: #ffffff !important;
+  display: flex !important;
+  flex-direction: column !important;
+}
+
+#avtra-fin-card {
+  flex: 1 1 0% !important;
+  min-width: 310px !important;
+  margin: 0 !important;
+  border-left-color: #137a3e !important;
+  background: #ffffff !important;
+  display: flex !important;
+  flex-direction: column !important;
+}
+
+@media (max-width: 1100px) {
+  #avtra-analytics-row {
+    flex-direction: column !important;
+  }
 }
 
 #avtra-rbd-dock[hidden],
+#avtra-analytics-row[hidden],
 #avtra-sales-card[hidden],
+#avtra-fin-card[hidden],
 #avtra-rbd-mini-btn[hidden],
 #avtra-rbd-tooltip[hidden],
 #avtra-rbd-dock [hidden],
-#avtra-sales-card [hidden] {
+#avtra-sales-card [hidden],
+#avtra-fin-card [hidden] {
   display: none !important;
 }
 
 #avtra-rbd-dock *,
 #avtra-rbd-dock *::before,
 #avtra-rbd-dock *::after,
-#avtra-sales-card *,
-#avtra-sales-card *::before,
-#avtra-sales-card *::after {
+#avtra-analytics-row *,
+#avtra-analytics-row *::before,
+#avtra-analytics-row *::after {
   box-sizing: border-box !important;
 }
 
@@ -117,14 +173,14 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
 #avtra-rbd-dock input,
 #avtra-rbd-dock select,
 #avtra-rbd-dock button,
-#avtra-sales-card label,
-#avtra-sales-card input,
-#avtra-sales-card select,
-#avtra-sales-card button {
+#avtra-analytics-row label,
+#avtra-analytics-row input,
+#avtra-analytics-row select,
+#avtra-analytics-row button {
   margin: 0 !important;
   float: none !important;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif !important;
-  font-size: 11.5px !important;
+  font-size: 11px !important;
   line-height: 1.2 !important;
   font-variant-numeric: tabular-nums !important;
   min-height: 0 !important;
@@ -133,7 +189,7 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
 }
 
 #avtra-rbd-dock button,
-#avtra-sales-card button {
+#avtra-analytics-row button {
   width: auto !important;
   min-width: 0 !important;
   max-width: none !important;
@@ -145,7 +201,7 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
   flex-direction: row !important;
   flex-wrap: wrap !important;
   align-items: center !important;
-  gap: 6px 8px !important;
+  gap: 5px 7px !important;
   padding: 5px 8px !important;
   width: 100% !important;
 }
@@ -203,11 +259,11 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
 }
 
 #avtra-rbd-dock .avtra-seg-btn,
-#avtra-sales-card .avtra-seg-btn {
+#avtra-analytics-row .avtra-seg-btn {
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
-  padding: 2px 7px !important;
+  padding: 2px 6px !important;
   border: none !important;
   border-right: 1px solid #d7e3ef !important;
   border-radius: 0 !important;
@@ -215,21 +271,21 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
   color: #334e68 !important;
   cursor: pointer !important;
   font-weight: 500 !important;
-  height: 23px !important;
+  height: 22px !important;
 }
 
 #avtra-rbd-dock .avtra-seg-btn:last-child,
-#avtra-sales-card .avtra-seg-btn:last-child {
+#avtra-analytics-row .avtra-seg-btn:last-child {
   border-right: none !important;
 }
 
 #avtra-rbd-dock .avtra-seg-btn:hover,
-#avtra-sales-card .avtra-seg-btn:hover {
+#avtra-analytics-row .avtra-seg-btn:hover {
   background: #eef5fc !important;
 }
 
 #avtra-rbd-dock .avtra-seg-btn.is-active,
-#avtra-sales-card .avtra-seg-btn.is-active {
+#avtra-analytics-row .avtra-seg-btn.is-active {
   background: #1c60a4 !important;
   color: #ffffff !important;
   font-weight: 600 !important;
@@ -237,12 +293,12 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
 
 /* Select dropdowns & inputs */
 #avtra-rbd-dock select.avtra-ctrl-select,
-#avtra-sales-card select.avtra-ctrl-select {
+#avtra-analytics-row select.avtra-ctrl-select {
   display: inline-block !important;
   width: auto !important;
-  min-width: 92px !important;
-  height: 23px !important;
-  padding: 2px 6px !important;
+  min-width: 84px !important;
+  height: 22px !important;
+  padding: 1px 5px !important;
   border: 1px solid #b8cce0 !important;
   border-radius: 3px !important;
   background: #ffffff !important;
@@ -256,7 +312,7 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
   align-items: center !important;
   gap: 4px !important;
   padding: 1px 6px !important;
-  height: 24px !important;
+  height: 23px !important;
   background: #ffffff !important;
   border: 1px solid #b8cce0 !important;
   border-radius: 3px !important;
@@ -271,8 +327,8 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
 
 #avtra-rbd-dock input.avtra-tax-input {
   display: inline-block !important;
-  width: 52px !important;
-  min-width: 52px !important;
+  width: 50px !important;
+  min-width: 50px !important;
   height: 18px !important;
   padding: 1px 4px !important;
   border: 1px solid #cbd5e1 !important;
@@ -283,13 +339,6 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
   font-weight: 600 !important;
 }
 
-#avtra-rbd-dock input.avtra-tax-input:focus {
-  outline: none !important;
-  border-color: #1c60a4 !important;
-  background: #ffffff !important;
-}
-
-/* Checkboxes */
 #avtra-rbd-dock label.avtra-chk {
   display: inline-flex !important;
   flex-direction: row !important;
@@ -314,18 +363,18 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
   display: inline-flex !important;
   flex-direction: row !important;
   align-items: center !important;
-  gap: 5px !important;
+  gap: 4px !important;
   margin-left: auto !important;
 }
 
 #avtra-rbd-dock button.avtra-btn,
-#avtra-sales-card button.avtra-btn {
+#avtra-analytics-row button.avtra-btn {
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
   gap: 4px !important;
-  height: 23px !important;
-  padding: 2px 8px !important;
+  height: 22px !important;
+  padding: 2px 7px !important;
   border: 1px solid #b4c8dd !important;
   border-radius: 3px !important;
   background: #ffffff !important;
@@ -335,7 +384,7 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
 }
 
 #avtra-rbd-dock button.avtra-btn:hover,
-#avtra-sales-card button.avtra-btn:hover {
+#avtra-analytics-row button.avtra-btn:hover {
   background: #e8f1fb !important;
   border-color: #8fb2d6 !important;
 }
@@ -346,12 +395,8 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
   color: #ffffff !important;
 }
 
-#avtra-rbd-dock button.avtra-btn.avtra-btn-primary:hover {
-  background: #154b80 !important;
-}
-
 #avtra-rbd-dock button.avtra-btn.avtra-btn-icon {
-  padding: 2px 7px !important;
+  padding: 2px 6px !important;
   color: #486581 !important;
 }
 
@@ -377,10 +422,6 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
   cursor: pointer !important;
   white-space: nowrap !important;
   box-shadow: 0 2px 8px rgba(15, 56, 99, 0.28) !important;
-}
-
-#avtra-rbd-mini-btn:hover {
-  background: #1c60a4 !important;
 }
 
 /* Expandable RBD Price Matrix */
@@ -422,7 +463,7 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
 }
 
 .avtra-matrix-scroll {
-  max-height: min(220px, 30vh) !important;
+  max-height: min(210px, 28vh) !important;
   overflow: auto !important;
   border: 1px solid #d8e2ec !important;
   border-radius: 3px !important;
@@ -456,10 +497,6 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
 #avtra-rbd-dock table.avtra-matrix-table thead th:nth-child(4),
 #avtra-rbd-dock table.avtra-matrix-table thead th:last-child {
   text-align: center !important;
-}
-
-#avtra-rbd-dock table.avtra-matrix-table thead th:hover {
-  background: #dce9f6 !important;
 }
 
 #avtra-rbd-dock table.avtra-matrix-table tbody td {
@@ -543,46 +580,61 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
 }
 
 /* ==========================================================================
-   3. Embedded Network Sales Summary — Rate of Seat Sale (#avtra-sales-card)
+   3A. Sales Graph Card (2/3 width)
    ========================================================================== */
 
-.avtra-sales-hdr {
+.avtra-sales-hdr,
+.avtra-fin-hdr {
   display: flex !important;
   flex-direction: row !important;
   flex-wrap: wrap !important;
   align-items: center !important;
-  gap: 6px 9px !important;
-  padding: 5px 8px !important;
+  gap: 5px 7px !important;
+  padding: 4px 8px !important;
   background: #eaf1f8 !important;
   border-bottom: 1px solid #d5e2ef !important;
+  min-height: 31px !important;
 }
 
-#avtra-sales-card.is-collapsed .avtra-sales-hdr {
+.avtra-fin-hdr {
+  background: #ebf5ef !important;
+  border-bottom-color: #cce3d4 !important;
+}
+
+#avtra-sales-card.is-collapsed .avtra-sales-hdr,
+#avtra-fin-card.is-collapsed .avtra-fin-hdr {
   border-bottom: none !important;
 }
 
 .avtra-sales-title {
   font-weight: 700 !important;
-  font-size: 12px !important;
+  font-size: 11.5px !important;
   color: #133e6c !important;
+  white-space: nowrap !important;
+}
+
+.avtra-fin-title {
+  font-weight: 700 !important;
+  font-size: 11.5px !important;
+  color: #11572c !important;
   white-space: nowrap !important;
 }
 
 .avtra-sales-kpis {
   display: inline-flex !important;
   align-items: center !important;
-  gap: 6px !important;
+  gap: 4px !important;
   font-size: 11px !important;
-  color: #334e68 !important;
 }
 
 .avtra-kpi-chip {
   display: inline-block !important;
-  padding: 2px 6px !important;
+  padding: 2px 5px !important;
   background: #ffffff !important;
   border: 1px solid #c5d6e8 !important;
   border-radius: 3px !important;
   font-weight: 600 !important;
+  font-size: 10.5px !important;
   color: #164c82 !important;
   white-space: nowrap !important;
 }
@@ -590,41 +642,42 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
 .avtra-sales-dates {
   display: inline-flex !important;
   align-items: center !important;
-  gap: 4px !important;
-  font-size: 11px !important;
+  gap: 3px !important;
+  font-size: 10.5px !important;
   color: #486581 !important;
 }
 
 #avtra-sales-card input.avtra-date-input {
   display: inline-block !important;
-  width: 112px !important;
-  height: 23px !important;
-  padding: 1px 5px !important;
+  width: 104px !important;
+  height: 22px !important;
+  padding: 1px 4px !important;
   border: 1px solid #b8cce0 !important;
   border-radius: 3px !important;
   background: #ffffff !important;
   color: #102a43 !important;
-  font-size: 11px !important;
+  font-size: 10.5px !important;
 }
 
 .avtra-sales-body {
-  padding: 6px 10px 6px 8px !important;
+  flex: 1 1 auto !important;
+  padding: 5px 8px !important;
   background: #ffffff !important;
   display: flex !important;
   align-items: center !important;
-  gap: 10px !important;
+  gap: 8px !important;
 }
 
 .avtra-sales-chart-wrap {
   flex: 1 1 auto !important;
   min-width: 0 !important;
-  height: 156px !important;
+  height: 146px !important;
   position: relative !important;
 }
 
 .avtra-sales-svg {
   width: 100% !important;
-  height: 156px !important;
+  height: 146px !important;
   display: block !important;
   overflow: visible !important;
 }
@@ -636,9 +689,9 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
   gap: 4px !important;
   padding-left: 6px !important;
   border-left: 1px solid #edf2f7 !important;
-  font-size: 11px !important;
+  font-size: 10.5px !important;
   color: #334e68 !important;
-  min-width: 78px !important;
+  min-width: 72px !important;
 }
 
 .avtra-legend-item {
@@ -649,8 +702,8 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
 }
 
 .avtra-legend-swatch {
-  width: 9px !important;
-  height: 9px !important;
+  width: 8px !important;
+  height: 8px !important;
   border-radius: 2px !important;
   flex-shrink: 0 !important;
 }
@@ -662,10 +715,183 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
   align-items: center !important;
   justify-content: center !important;
   color: #627d98 !important;
-  font-size: 12px !important;
+  font-size: 11.5px !important;
 }
 
-/* Floating rich tooltip (shared by RBD fares & Sales Graph hover) */
+/* ==========================================================================
+   3B. Financial Summary Card (1/3 width: Revenue, Avg Ticket, Visual LF%)
+   ========================================================================== */
+
+.avtra-fin-rate-note {
+  font-size: 10.5px !important;
+  color: #3b694d !important;
+  font-weight: 500 !important;
+  white-space: nowrap !important;
+}
+
+.avtra-fin-body {
+  flex: 1 1 auto !important;
+  padding: 8px 10px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: space-between !important;
+  gap: 7px !important;
+  background: #ffffff !important;
+}
+
+.avtra-fin-grid {
+  display: grid !important;
+  grid-template-columns: 1.15fr 0.95fr 1fr !important;
+  gap: 7px !important;
+}
+
+.avtra-fin-tile {
+  padding: 6px 8px !important;
+  border-radius: 4px !important;
+  background: #f8fafc !important;
+  border: 1px solid #e2e8f0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: space-between !important;
+  min-width: 0 !important;
+}
+
+.avtra-fin-tile.is-revenue {
+  background: #f2fbf6 !important;
+  border-color: #c3e6d1 !important;
+}
+
+.avtra-fin-lbl {
+  font-size: 10px !important;
+  font-weight: 700 !important;
+  text-transform: uppercase !important;
+  letter-spacing: 0.3px !important;
+  color: #52667a !important;
+  margin-bottom: 2px !important;
+  white-space: nowrap !important;
+}
+
+.avtra-fin-main {
+  font-size: 17px !important;
+  font-weight: 800 !important;
+  line-height: 1.15 !important;
+  color: #102a43 !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+
+.avtra-fin-tile.is-revenue .avtra-fin-main {
+  color: #116332 !important;
+}
+
+.avtra-fin-sub {
+  margin-top: 3px !important;
+  font-size: 10.5px !important;
+  font-weight: 500 !important;
+  color: #627d98 !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+
+/* Visual Load Factor bar inside LF tile */
+.avtra-lf-row {
+  display: flex !important;
+  align-items: baseline !important;
+  justify-content: space-between !important;
+  gap: 4px !important;
+}
+
+.avtra-lf-seats {
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  color: #334e68 !important;
+}
+
+.avtra-lf-track {
+  width: 100% !important;
+  height: 7px !important;
+  margin-top: 4px !important;
+  background: #e2e8f0 !important;
+  border-radius: 4px !important;
+  overflow: hidden !important;
+}
+
+.avtra-lf-fill {
+  height: 100% !important;
+  border-radius: 4px !important;
+  transition: width 0.25s ease !important;
+}
+
+/* Avtra Network LF palette: High (green), Medium (amber), Low (red) */
+.avtra-lf-high {
+  background: linear-gradient(90deg, #1b8a4b, #24a85d) !important;
+}
+.avtra-lf-text-high {
+  color: #15753e !important;
+}
+
+.avtra-lf-med {
+  background: linear-gradient(90deg, #c9a21b, #dfc038) !important;
+}
+.avtra-lf-text-med {
+  color: #9c7808 !important;
+}
+
+.avtra-lf-low {
+  background: linear-gradient(90deg, #c93b2b, #e05343) !important;
+}
+.avtra-lf-text-low {
+  color: #b82d1e !important;
+}
+
+/* Channel mix bar & footer breakdown */
+.avtra-fin-mix {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 4px !important;
+}
+
+.avtra-mix-bar {
+  display: flex !important;
+  width: 100% !important;
+  height: 7px !important;
+  border-radius: 4px !important;
+  overflow: hidden !important;
+  background: #edf2f7 !important;
+}
+
+.avtra-mix-seg {
+  height: 100% !important;
+  cursor: pointer !important;
+}
+
+.avtra-mix-meta {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 4px 8px !important;
+  font-size: 10.5px !important;
+  color: #486581 !important;
+}
+
+.avtra-mix-channels {
+  display: inline-flex !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  gap: 6px !important;
+}
+
+.avtra-mix-ch-item {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 3px !important;
+  white-space: nowrap !important;
+}
+
+/* Floating rich tooltip */
 #avtra-rbd-tooltip {
   position: fixed !important;
   z-index: 99999 !important;
@@ -732,4 +958,90 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
   border-top: 1px solid rgba(255, 255, 255, 0.1) !important;
   font-size: 10.5px !important;
   color: #9fb3c8 !important;
+}
+
+/* ==========================================================================
+   4. Inventory Search Flights Table — Revenue ($) Column (#tblLegAllocations)
+   ========================================================================== */
+
+html.avtra-search-rev-on table.ui-jqgrid-htable[data-avtra-search-rev="1"],
+html.avtra-search-rev-on table.ui-jqgrid-btable[data-avtra-search-rev="1"] {
+  width: 100% !important;
+  max-width: 100% !important;
+  table-layout: fixed !important;
+}
+
+th.avtra-search-rev-th {
+  text-align: center !important;
+  vertical-align: middle !important;
+  color: #0e63b8 !important;
+  font-weight: 700 !important;
+}
+
+td.avtra-search-rev-td {
+  text-align: center !important;
+  vertical-align: middle !important;
+  padding: 3px 4px !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif !important;
+  font-variant-numeric: tabular-nums !important;
+  cursor: pointer !important;
+}
+
+td.avtra-search-rev-td:hover {
+  background-color: #eef6ff !important;
+}
+
+.avtra-srev-wrap {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 1px !important;
+  line-height: 1.2 !important;
+}
+
+.avtra-srev-pill {
+  display: inline-block !important;
+  padding: 2px 6px !important;
+  border-radius: 3px !important;
+  background: #e3f7ec !important;
+  border: 1px solid #8fd4ab !important;
+  color: #116332 !important;
+  font-size: 11.5px !important;
+  font-weight: 700 !important;
+  line-height: 1.2 !important;
+}
+
+.avtra-srev-sub {
+  font-size: 9.5px !important;
+  font-weight: 500 !important;
+  color: #52667a !important;
+  max-width: 100% !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+
+.avtra-srev-zero {
+  display: inline-block !important;
+  padding: 2px 6px !important;
+  border-radius: 3px !important;
+  background: #f4f6f8 !important;
+  border: 1px solid #dce3ea !important;
+  color: #8295a7 !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+}
+
+.avtra-srev-loading {
+  color: #627d98 !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+}
+
+.avtra-srev-err {
+  color: #b82d1e !important;
+  font-size: 10.5px !important;
+  font-weight: 600 !important;
 }

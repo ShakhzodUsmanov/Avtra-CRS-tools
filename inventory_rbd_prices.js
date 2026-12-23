@@ -8,17 +8,24 @@
   const GBOX_ID = "gbox_tblrbdAllocations";
   const GVIEW_ID = "gview_tblrbdAllocations";
 
+  const SEARCH_GRID_ID = "tblLegAllocations";
+  const SEARCH_REV_COL_WIDTH = 104;
+  const SEARCH_FIN_TTL_MS = 300000;
+  const MAX_SEARCH_FIN_CONCURRENCY = 3;
+
   // Save native network primitives BEFORE any patching
   const origFetch = typeof window.fetch === "function" ? window.fetch.bind(window) : null;
   const origXhrOpen = XMLHttpRequest.prototype.open;
   const origXhrSend = XMLHttpRequest.prototype.send;
 
   const DEFAULT_SETTINGS = {
-    // 4 independent top-level module switches
+    // 6 independent top-level module switches
     enableRevenueUsd: true,
     enableInventoryLayout: true,
+    enableSearchRevenue: true,
     enableRbdPrices: true,
     enableSalesGraph: true,
+    enableInvFinancial: true,
 
     // Legacy aliases kept synced for backwards compatibility
     enableRbdWidget: true,
@@ -36,8 +43,9 @@
     defaultTaxes: { ow: 0, rt: 0 },
     routeTaxes: {},
 
-    // Sales Graph (Network -> Rate of Seat Sale) preferences
+    // Sales Graph & Financial preferences
     salesGraphCollapsed: false,
+    finCardCollapsed: false,
     salesRangeDays: 30, // 14 | 30 | 60 | 90
     salesGroupBy: "cabin", // "cabin" | "channel" | "cumulative"
     salesStatusFilter: "ACTIVE", // "ACTIVE" | "CONFIRMED" | "ALL"
@@ -51,6 +59,14 @@
     "#c0392b",
     "#16a085",
   ];
+
+  const CHANNEL_COLORS = {
+    WEBSERVICE: "#2176bd",
+    MOBILE: "#27ae60",
+    WEB: "#e67e22",
+    AGENT: "#8e44ad",
+    GDS: "#16a085",
+  };
 
   const state = {
     settings: loadLocalFallbackSettings(),
@@ -73,13 +89,26 @@
 
     // Sales Graph state (FLABookingSummary/loadGraph)
     salesFlightId: null,
-    salesStartStr: "", // "DD/MM/YYYY"
-    salesEndStr: "",   // "DD/MM/YYYY"
+    salesStartStr: "",
+    salesEndStr: "",
     salesCustomDatesFlightId: null,
     salesTuples: null,
     loadingSales: false,
     lastSalesError: null,
     lastSalesModel: null,
+
+    // Financial Summary state (FLAFinancialSummary/loadGraph)
+    finFlightId: null,
+    finRows: null,
+    loadingFin: false,
+    lastFinError: null,
+    lastFinModel: null,
+
+    // Search flights table state (invAlloc/getAllocLegData)
+    searchFlightsById: new Map(),
+    searchFlightsByKey: new Map(),
+    lastSearchExpandedRows: [],
+    searchFinErrors: new Map(),
 
     bridgeReady: false,
     recentRequests: [],
@@ -88,8 +117,14 @@
 
   const fareCache = new Map();
   const inFlightFareRequests = new Map();
-  const salesGraphCache = new Map(); // "fid|start|end" -> { ts, tuples }
+  const salesGraphCache = new Map();
   const inFlightSalesRequests = new Map();
+  const financialCache = new Map(); // flightId -> { ts, rows }
+  const inFlightFinRequests = new Map();
+  const searchFinQueue = [];
+  const searchFinQueuedSet = new Set();
+  let activeSearchFinCount = 0;
+  let cbuRateRequested = false;
   const pendingBridgeReqs = new Map();
   let bridgeReqSeq = 0;
 
@@ -101,7 +136,10 @@
   const ui = {
     dock: null,
     miniBtn: null,
+    analyticsRow: null,
+    bottomSpacer: null,
     salesCard: null,
+    finCard: null,
     tooltip: null,
     flightBadge: null,
     minOpenPill: null,
@@ -139,10 +177,21 @@
     salesBody: null,
     salesChartWrap: null,
     salesLegend: null,
+
+    // Financial Summary refs
+    finTitle: null,
+    finRateNote: null,
+    finRefreshBtn: null,
+    finCollapseBtn: null,
+    finBody: null,
   };
 
   function isLayoutEnabled() {
     return state.settings.enableInventoryLayout !== false;
+  }
+
+  function isSearchRevenueEnabled() {
+    return state.settings.enableSearchRevenue !== false;
   }
 
   function isRbdPricesEnabled() {
@@ -151,6 +200,10 @@
 
   function isSalesGraphEnabled() {
     return state.settings.enableSalesGraph !== false;
+  }
+
+  function isInvFinancialEnabled() {
+    return state.settings.enableInvFinancial !== false;
   }
 
   /* ========================================================================
@@ -220,17 +273,94 @@
   function classifyEndpoint(urlStr) {
     if (!urlStr) return null;
     const clean = String(urlStr).split(/[?#;]/)[0];
+    if (/(?:^|\/)getAllocLegData\/?$/i.test(clean)) return "SEARCH_LEGS";
     if (/(?:^|\/)getInvAllocationData\/?$/i.test(clean)) return "ALLOC";
     if (/(?:^|\/)faredetail\/?$/i.test(clean)) return "FARES";
     if (/(?:^|\/)FLABookingSummary\/loadGraph\/?$/i.test(clean)) return "SALES";
+    if (/(?:^|\/)FLAFinancialSummary\/loadGraph\/?$/i.test(clean)) return "FIN";
     return null;
+  }
+
+  function normalizeSearchKeyPart(str) {
+    return String(str || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toUpperCase();
+  }
+
+  function handleSearchLegsPayload(json) {
+    if (!json || !Array.isArray(json.result)) return;
+    const expanded = [];
+    json.result.forEach((item) => {
+      if (!item || !item.flightID) return;
+      const fid = String(item.flightID);
+      state.searchFlightsById.set(fid, item);
+
+      const desig = normalizeSearchKeyPart(item.flightDesignator);
+      const orig = normalizeSearchKeyPart(item.origin);
+      const dest = normalizeSearchKeyPart(item.destination);
+      const route = orig && dest ? `${orig}-${dest}` : "";
+      const depTxt = normalizeSearchKeyPart(item.departureDataTime);
+
+      if (desig && route && depTxt) {
+        state.searchFlightsByKey.set(`${desig}|${route}|${depTxt}`, fid);
+      }
+
+      const legs = Array.isArray(item.legData) && item.legData.length > 0 ? item.legData : [null];
+      legs.forEach((leg) => {
+        const legOrig = leg ? normalizeSearchKeyPart(leg.legOrigin) : "";
+        if (desig && route && legOrig && depTxt) {
+          state.searchFlightsByKey.set(`${desig}|${route}|${legOrig}|${depTxt}`, fid);
+        }
+        const cabins =
+          leg && leg.legCabinData && typeof leg.legCabinData === "object"
+            ? Object.keys(leg.legCabinData)
+            : ["Y"];
+        (cabins.length > 0 ? cabins : ["Y"]).forEach((cc) => {
+          expanded.push({
+            flightID: fid,
+            designator: desig,
+            route,
+            legOrigin: legOrig,
+            cabin: normalizeSearchKeyPart(cc),
+          });
+        });
+      });
+    });
+
+    if (state.searchFlightsById.size > 500) {
+      const drop = state.searchFlightsById.size - 400;
+      const iter = state.searchFlightsById.keys();
+      for (let i = 0; i < drop; i++) state.searchFlightsById.delete(iter.next().value);
+    }
+
+    state.lastSearchExpandedRows = expanded;
+    scheduleRender(25);
   }
 
   function inspectAndIngestPayload(json, urlStr, reqParams, sourceTag) {
     if (!json || typeof json !== "object") return false;
+    const kind = classifyEndpoint(urlStr);
 
-    if (classifyEndpoint(urlStr) === "SALES" && Array.isArray(json.result)) {
+    if (
+      (kind === "SEARCH_LEGS" && Array.isArray(json.result)) ||
+      (Array.isArray(json.result) &&
+        json.result.length > 0 &&
+        json.result[0] &&
+        json.result[0].flightID &&
+        Array.isArray(json.result[0].legData))
+    ) {
+      handleSearchLegsPayload(json);
+      return true;
+    }
+
+    if (kind === "SALES" && Array.isArray(json.result)) {
       handleSalesGraphPayload(json, reqParams);
+      return true;
+    }
+
+    if (kind === "FIN" && Array.isArray(json.result)) {
+      handleFinancialPayload(json, reqParams);
       return true;
     }
 
@@ -278,21 +408,24 @@
     if (airlineId) state.airlineId = String(airlineId);
 
     if (flightChanged) {
-      // Reset fares to cache or null
       const cachedFares = fareCache.get(fid);
       state.faresBySeg =
         cachedFares && Date.now() - cachedFares.ts < 120000 ? cachedFares.result : null;
 
-      // Reset default sales graph window for this flight
       state.salesCustomDatesFlightId = null;
       applyDefaultSalesDateWindow(depDateStr);
       state.salesTuples = null;
       state.lastSalesError = null;
+
+      const cachedFin = financialCache.get(fid);
+      state.finRows =
+        cachedFin && Date.now() - cachedFin.ts < 120000 ? cachedFin.rows : null;
+      state.finFlightId = cachedFin ? fid : null;
+      state.lastFinError = null;
     } else if (!state.salesStartStr || !state.salesEndStr) {
       applyDefaultSalesDateWindow(depDateStr);
     }
 
-    // Trigger RBD fares fetch ONLY if RBD Prices module is enabled
     if (isRbdPricesEnabled()) {
       setTimeout(() => {
         if (state.flightId !== fid || !isRbdPricesEnabled()) return;
@@ -302,9 +435,12 @@
       }, 160);
     }
 
-    // Trigger Sales Graph fetch ONLY if Sales Graph module is enabled
     if (isSalesGraphEnabled()) {
       ensureSalesGraphLoaded(fid, false);
+    }
+
+    if (isInvFinancialEnabled()) {
+      ensureFinancialLoaded(fid, false);
     }
   }
 
@@ -463,7 +599,6 @@
 
     if (depD) {
       const depNoon = new Date(depD.getFullYear(), depD.getMonth(), depD.getDate(), 12, 0, 0);
-      // For already departed historical flights, end booking window at departure date
       if (depNoon.getTime() < todayNoon.getTime()) {
         endNoon = depNoon;
       }
@@ -596,10 +731,6 @@
     return reqPromise;
   }
 
-  /**
-   * Parses FLABookingSummary/loadGraph tuples:
-   * [dayOffset1Based, channel, cabinClass, bookingStatus, allotmentType, seatCount]
-   */
   function buildSalesGraphModel(tuples, startStr, endStr, groupBy, statusFilter) {
     const startD = parseAvtraDate(startStr);
     const endD = parseAvtraDate(endStr);
@@ -647,7 +778,6 @@
 
       let dayIdx = -1;
       if (typeof rawDay === "number" || /^\d+$/.test(String(rawDay).trim())) {
-        // 1-based offset from bookingStartDateStr (1 -> index 0)
         dayIdx = Number(rawDay) - 1;
       } else if (typeof rawDay === "string") {
         const parsed = parseAvtraDate(rawDay);
@@ -683,14 +813,13 @@
     if (groupBy === "cumulative") {
       series = [
         {
-          key: "Накопительно",
+          key: "Накоп.",
           color: SERIES_COLORS[0],
           values: days.map((d) => d.cumulative),
         },
       ];
     } else if (groupBy === "channel") {
       const keys = Array.from(seriesKeysSet);
-      // Sort channels by total volume descending
       keys.sort((a, b) => {
         const sumA = days.reduce((acc, d) => acc + (d.byChannel[a] || 0), 0);
         const sumB = days.reduce((acc, d) => acc + (d.byChannel[b] || 0), 0);
@@ -698,7 +827,7 @@
       });
       series = keys.map((k, idx) => ({
         key: k,
-        color: SERIES_COLORS[idx % SERIES_COLORS.length],
+        color: CHANNEL_COLORS[k] || SERIES_COLORS[idx % SERIES_COLORS.length],
         values: days.map((d) => d.byChannel[k] || 0),
       }));
     } else {
@@ -721,7 +850,230 @@
       peakVal,
       peakDay,
       lastDaySold: days.length > 0 ? days[days.length - 1].total : 0,
-      prevDaySold: days.length > 1 ? days[days.length - 2].total : 0,
+    };
+  }
+
+  /* ========================================================================
+   * 1C. FINANCIAL SUMMARY API (POST /admin/FLAFinancialSummary/loadGraph)
+   * ======================================================================== */
+
+  function buildFinancialUrl() {
+    try {
+      return new URL("FLAFinancialSummary/loadGraph", window.location.href).href;
+    } catch (_e) {
+      return new URL("/admin/FLAFinancialSummary/loadGraph", window.location.origin).href;
+    }
+  }
+
+  function handleFinancialPayload(json, reqParams) {
+    if (!json || !Array.isArray(json.result)) return;
+    const fid = String((reqParams && reqParams.flightID) || state.flightId || "");
+    if (fid) {
+      if (financialCache.size > 250) {
+        financialCache.delete(financialCache.keys().next().value);
+      }
+      financialCache.set(fid, { ts: Date.now(), rows: json.result });
+      state.searchFinErrors.delete(fid);
+    }
+
+    if (fid && state.flightId && fid === state.flightId) {
+      state.finFlightId = fid;
+      state.finRows = json.result;
+      state.loadingFin = false;
+      state.lastFinError = null;
+    }
+    scheduleRender(20);
+  }
+
+  function ensureFinancialLoaded(flightId, force) {
+    if (!origFetch || !flightId || !isInvFinancialEnabled()) return Promise.resolve(null);
+    const fid = String(flightId);
+
+    if (!state.cbuRate) {
+      sendBridgeRequest("GET_USD_RATE", null, 2000).then((resp) => {
+        if (resp && resp.ok && resp.data && resp.data.rateInfo) {
+          state.cbuRate = resp.data.rateInfo;
+          scheduleRender(15);
+        }
+      });
+    }
+
+    if (!force) {
+      const cached = financialCache.get(fid);
+      if (cached && Date.now() - cached.ts < 120000) {
+        state.finFlightId = fid;
+        state.finRows = cached.rows;
+        state.loadingFin = false;
+        state.lastFinError = null;
+        scheduleRender(15);
+        return Promise.resolve(cached.rows);
+      }
+      if (inFlightFinRequests.has(fid)) {
+        return inFlightFinRequests.get(fid);
+      }
+    }
+
+    const url = buildFinancialUrl();
+    const bodyParams = new URLSearchParams();
+    bodyParams.set("flightID", fid);
+
+    state.loadingFin = true;
+    state.lastFinError = null;
+    scheduleRender(15);
+
+    const reqPromise = origFetch(url, {
+      method: "POST",
+      headers: {
+        accept: "application/json, text/javascript, */*; q=0.01",
+        "content-type": "application/x-www-form-urlencoded; charset=UTF-8",
+        "x-requested-with": "XMLHttpRequest",
+      },
+      credentials: "include",
+      body: bodyParams.toString(),
+    })
+      .then((res) => {
+        pushRecentRequest("auto-fetch", "POST", url, "FIN", res.status, { flightID: fid });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((json) => {
+        if (!json || json.success === false || !Array.isArray(json.result)) {
+          throw new Error((json && json.message) || "Пустой ответ FLAFinancialSummary");
+        }
+        handleFinancialPayload(json, { flightID: fid });
+        return json.result;
+      })
+      .catch((err) => {
+        if (state.flightId === fid) {
+          state.loadingFin = false;
+          state.lastFinError = err && err.message ? err.message : "Ошибка Financial";
+          scheduleRender(20);
+        }
+        return null;
+      })
+      .finally(() => {
+        if (inFlightFinRequests.get(fid) === reqPromise) {
+          inFlightFinRequests.delete(fid);
+        }
+      });
+
+    inFlightFinRequests.set(fid, reqPromise);
+    return reqPromise;
+  }
+
+  /**
+   * Aggregates FLAFinancialSummary/loadGraph records using the exact Math.floor
+   * convention as content.js for Total USD and Average Ticket Price.
+   */
+  function buildFinancialModel(rows, routeKey, rbdModel, cbuRateObj) {
+    const list = Array.isArray(rows) ? rows : [];
+    const upperRoute = String(routeKey || "").toUpperCase();
+
+    const segMatched =
+      upperRoute && list.some((r) => String(r.segmentCode || "").toUpperCase() === upperRoute)
+        ? list.filter((r) => String(r.segmentCode || "").toUpperCase() === upperRoute)
+        : list;
+
+    let totalRev = 0;
+    let confirmedRev = 0;
+    let timeLimitRev = 0;
+    let otherRev = 0;
+    let occupiedSeats = 0;
+    let infants = 0;
+    let currency = "UZS";
+
+    const byChannelMap = new Map();
+
+    segMatched.forEach((r) => {
+      if (!r || typeof r !== "object") return;
+      if (r.accountCurrencyCode) currency = String(r.accountCurrencyCode).toUpperCase();
+
+      const rev = parseFloat(r.totalRevenue);
+      const safeRev = isFinite(rev) ? rev : 0;
+      const revType = String(r.revenueType || "").toUpperCase();
+      const ch = String(r.salesChannel || "OTHER").toUpperCase();
+      const seats = (Number(r.adultCount) || 0) + (Number(r.childCount) || 0);
+      const inf = Number(r.infantCount) || 0;
+
+      totalRev += safeRev;
+
+      if (revType === "CONFIRMED" || revType === "TICKETED") {
+        confirmedRev += safeRev;
+        occupiedSeats += seats;
+        infants += inf;
+      } else if (/TIME|HOLD|LIMIT/i.test(revType)) {
+        timeLimitRev += safeRev;
+        occupiedSeats += seats;
+        infants += inf;
+      } else {
+        // CANCELLED penalty fees / OPEN_BLOCKS / OTHER
+        otherRev += safeRev;
+        occupiedSeats += seats;
+        infants += inf;
+      }
+
+      if (!byChannelMap.has(ch)) {
+        byChannelMap.set(ch, { channel: ch, rev: 0, seats: 0, infants: 0 });
+      }
+      const chObj = byChannelMap.get(ch);
+      chObj.rev += safeRev;
+      chObj.seats += seats;
+      chObj.infants += inf;
+    });
+
+    const rate = cbuRateObj && cbuRateObj.rate > 0 ? Number(cbuRateObj.rate) : null;
+    let usdExact = null;
+    if (currency === "USD") {
+      usdExact = totalRev;
+    } else if (currency === "UZS" && rate) {
+      usdExact = totalRev / rate;
+    }
+
+    const invBooked = rbdModel && rbdModel.totalBooked > 0 ? rbdModel.totalBooked : 0;
+    const invCap = rbdModel && rbdModel.totalCapacity > 0 ? rbdModel.totalCapacity : 0;
+
+    // Match content.js: divide Total revenue by Financial seats count (fallback to Inventory booked)
+    const seatsForAvg = occupiedSeats > 0 ? occupiedSeats : invBooked;
+    const totalUsdFloor = usdExact !== null ? Math.floor(usdExact) : null;
+    const avgUsdFloor =
+      usdExact !== null && seatsForAvg > 0 ? Math.floor(usdExact / seatsForAvg) : null;
+    const avgRawFloor = seatsForAvg > 0 ? Math.floor(totalRev / seatsForAvg) : null;
+
+    const seatsForLf = invBooked > 0 ? invBooked : occupiedSeats;
+    const lfPct = invCap > 0 ? (seatsForLf / invCap) * 100 : null;
+
+    const channels = Array.from(byChannelMap.values())
+      .filter((c) => c.rev > 0 || c.seats > 0)
+      .sort((a, b) => b.rev - a.rev)
+      .map((c, idx) => ({
+        ...c,
+        sharePct: totalRev > 0 ? (c.rev / totalRev) * 100 : 0,
+        usdFloor:
+          currency === "USD"
+            ? Math.floor(c.rev)
+            : currency === "UZS" && rate
+              ? Math.floor(c.rev / rate)
+              : null,
+        color: CHANNEL_COLORS[c.channel] || SERIES_COLORS[idx % SERIES_COLORS.length],
+      }));
+
+    return {
+      currency,
+      rate,
+      totalRev,
+      confirmedRev,
+      timeLimitRev,
+      otherRev,
+      totalUsdFloor,
+      avgUsdFloor,
+      avgRawFloor,
+      occupiedSeats,
+      infants,
+      seatsForAvg,
+      seatsForLf,
+      capacity: invCap,
+      lfPct,
+      channels,
     };
   }
 
@@ -784,7 +1136,8 @@
           if (
             kind ||
             txt.includes("invFltSegCabinClasses") ||
-            txt.includes("rbdFares")
+            txt.includes("rbdFares") ||
+            txt.includes("legCabinData")
           ) {
             inspectAndIngestPayload(JSON.parse(txt), urlStr, params, "xhr");
           }
@@ -830,7 +1183,8 @@
               if (
                 kind ||
                 txt.includes("invFltSegCabinClasses") ||
-                txt.includes("rbdFares")
+                txt.includes("rbdFares") ||
+                txt.includes("legCabinData")
               ) {
                 inspectAndIngestPayload(JSON.parse(txt), urlStr, params, "fetch");
               }
@@ -856,7 +1210,8 @@
             txt &&
             (classifyEndpoint(urlStr) ||
               txt.includes("invFltSegCabinClasses") ||
-              txt.includes("rbdFares"))
+              txt.includes("rbdFares") ||
+              txt.includes("legCabinData"))
           ) {
             inspectAndIngestPayload(JSON.parse(txt), urlStr, params, "jquery-ajax");
           }
@@ -997,15 +1352,26 @@
           : {},
     };
 
-    // Migrate legacy flags cleanly if new granular flags weren't stored yet
-    if (typeof incoming.enableInventoryLayout !== "boolean" && typeof incoming.fullscreenMode === "boolean") {
+    if (
+      typeof incoming.enableInventoryLayout !== "boolean" &&
+      typeof incoming.fullscreenMode === "boolean"
+    ) {
       merged.enableInventoryLayout = incoming.fullscreenMode;
     }
-    if (typeof incoming.enableRbdPrices !== "boolean" && typeof incoming.enableRbdWidget === "boolean") {
+    if (
+      typeof incoming.enableRbdPrices !== "boolean" &&
+      typeof incoming.enableRbdWidget === "boolean"
+    ) {
       merged.enableRbdPrices = incoming.enableRbdWidget;
+    }
+    if (typeof incoming.enableSearchRevenue !== "boolean") {
+      merged.enableSearchRevenue = true;
     }
     if (typeof incoming.enableSalesGraph !== "boolean") {
       merged.enableSalesGraph = true;
+    }
+    if (typeof incoming.enableInvFinancial !== "boolean") {
+      merged.enableInvFinancial = true;
     }
     return merged;
   }
@@ -1068,13 +1434,15 @@
     syncRootClasses();
     syncControlsFromSettings();
 
-    // If a module was just toggled ON in Popup while flight is already open, fetch its data immediately
     if (state.flightId) {
       if (isRbdPricesEnabled() && !state.faresBySeg && !inFlightFareRequests.has(state.flightId)) {
         fetchFareDetailFallback(state.flightId, state.airlineId || "26", false);
       }
       if (isSalesGraphEnabled() && (!state.salesTuples || state.salesFlightId !== state.flightId)) {
         ensureSalesGraphLoaded(state.flightId, false);
+      }
+      if (isInvFinancialEnabled() && (!state.finRows || state.finFlightId !== state.flightId)) {
+        ensureFinancialLoaded(state.flightId, false);
       }
     }
     scheduleRender(15);
@@ -1335,7 +1703,7 @@
       if (uzsVal >= 1000000) return `${(uzsVal / 1000000).toFixed(2)}M сум`;
       if (uzsVal >= 1000) return `${Math.round(uzsVal / 1000).toLocaleString("en-US")}k сум`;
     }
-    return `${uzsVal.toLocaleString("en-US")} UZS`;
+    return `${Math.round(uzsVal).toLocaleString("en-US")} UZS`;
   }
 
   function emptyBuckets() {
@@ -1839,17 +2207,26 @@
   }
 
   /* ========================================================================
-   * 5. INDEPENDENT ADAPTIVE TABLE HEIGHT
+   * 5. INDEPENDENT ADAPTIVE TABLE HEIGHT & ZERO-OVERLAP BUTTON GUARD
    * ======================================================================== */
 
   function findActionButtonsMetrics(gbox) {
-    if (!gbox) return { barHeight: 54, lowestBtn: null, fixedTop: null };
+    if (!gbox) {
+      return {
+        barHeight: 50,
+        maxBtnH: 32,
+        lowestBtn: null,
+        fixedTop: null,
+        hasAbsoluteAnc: false,
+        btnContainer: null,
+      };
+    }
     const btns = Array.from(
       document.querySelectorAll("button, input[type='button'], a.action")
     ).filter((b) => {
       if (
         b.closest(
-          ".ui-dialog, .modal, #avtra-rbd-dock, #avtra-sales-card, #avtra-rbd-mini-btn"
+          ".ui-dialog, .modal, #avtra-rbd-dock, #avtra-analytics-row, #avtra-rbd-mini-btn"
         )
       ) {
         return false;
@@ -1867,13 +2244,22 @@
     });
 
     if (btns.length === 0) {
-      return { barHeight: 52, lowestBtn: null, fixedTop: null };
+      return {
+        barHeight: 50,
+        maxBtnH: 32,
+        lowestBtn: null,
+        fixedTop: null,
+        hasAbsoluteAnc: false,
+        btnContainer: null,
+      };
     }
 
     let maxBottom = 0;
     let lowestBtn = btns[0];
-    let maxBtnH = 34;
+    let maxBtnH = 32;
     let fixedTop = null;
+    let hasAbsoluteAnc = false;
+    let btnContainer = null;
 
     btns.forEach((b) => {
       const r = b.getBoundingClientRect();
@@ -1883,19 +2269,49 @@
       }
       if (r.height > maxBtnH && r.height < 80) maxBtnH = r.height;
 
+      if (!btnContainer) {
+        btnContainer = b.closest(".row-fluid.bottom, .bottom, .btn-sec");
+      }
+
       let anc = b;
       while (anc && anc !== document.body) {
         const pos = window.getComputedStyle(anc).position;
         if (pos === "fixed") {
           const ar = anc.getBoundingClientRect();
-          if (fixedTop === null || ar.top < fixedTop) fixedTop = ar.top;
+          if (fixedTop === null || ar.top < fixedTop) {
+            fixedTop = ar.top;
+            btnContainer = anc;
+          }
+          break;
+        }
+        if (pos === "absolute") {
+          hasAbsoluteAnc = true;
+          btnContainer = anc;
           break;
         }
         anc = anc.parentElement;
       }
     });
 
-    return { barHeight: maxBtnH + 22, lowestBtn, fixedTop };
+    return {
+      barHeight: maxBtnH + 18,
+      maxBtnH,
+      lowestBtn,
+      fixedTop,
+      hasAbsoluteAnc,
+      btnContainer,
+    };
+  }
+
+  function getLowestInsertedWidgetBottom(gbox) {
+    let maxB = gbox ? gbox.getBoundingClientRect().bottom : 0;
+    if (ui.dock && !ui.dock.hidden) {
+      maxB = Math.max(maxB, ui.dock.getBoundingClientRect().bottom);
+    }
+    if (ui.analyticsRow && !ui.analyticsRow.hidden) {
+      maxB = Math.max(maxB, ui.analyticsRow.getBoundingClientRect().bottom);
+    }
+    return maxB;
   }
 
   function getEffectiveViewportHeight() {
@@ -1927,6 +2343,44 @@
     });
   }
 
+  // Reserves exact vertical space below our cards so absolute/negative-margin buttons never overlap
+  function syncBottomSpacer(gbox, btnMetrics) {
+    if (!ui.bottomSpacer) return;
+    const anyWidgetVisible =
+      !!(ui.analyticsRow && !ui.analyticsRow.hidden) ||
+      !!(ui.dock && !ui.dock.hidden);
+    const gridVisible = !!(gbox && isElementVisible(gbox));
+    if (!gridVisible || !anyWidgetVisible) {
+      ui.bottomSpacer.hidden = true;
+      return;
+    }
+    ui.bottomSpacer.hidden = false;
+    const spacerPx =
+      btnMetrics && (btnMetrics.hasAbsoluteAnc || btnMetrics.fixedTop !== null)
+        ? btnMetrics.maxBtnH + 18
+        : 18;
+    ui.bottomSpacer.style.setProperty("height", `${spacerPx}px`, "important");
+  }
+
+  function isUpperSegmentOrLegGrid(bdiv, gbox) {
+    // Explicitly exclude the Search flights table (#tblLegAllocations / #IAL_DivLegAllocations)
+    if (bdiv.closest("#gbox_tblLegAllocations, #gview_tblLegAllocations, #IAL_DivLegAllocations")) {
+      return false;
+    }
+    const tbl = bdiv.querySelector("table.ui-jqgrid-btable");
+    if (!tbl || tbl.id === SEARCH_GRID_ID) return false;
+    const gview = bdiv.closest(".ui-jqgrid-view");
+    if (gview) {
+      const hdrText = (gview.querySelector(".ui-jqgrid-hdiv")?.textContent || "").toLowerCase();
+      if (hdrText.includes("load factor") || hdrText.includes("authorised") || hdrText.includes("blocked/")) {
+        return false;
+      }
+    }
+    const inTabs = !!bdiv.closest(".ui-tabs, .ui-tabs-panel");
+    const rowCount = tbl.querySelectorAll("tr.jqgrow").length;
+    return inTabs && rowCount <= 8 && bdiv.getBoundingClientRect().top < gbox.getBoundingClientRect().top;
+  }
+
   function recalcAdaptiveLayout() {
     cancelAnimationFrame(layoutRaf);
     layoutRaf = requestAnimationFrame(() => {
@@ -1935,30 +2389,55 @@
       const gbox = document.getElementById(GBOX_ID);
       const rbdBdiv = gview ? gview.querySelector(".ui-jqgrid-bdiv") : null;
 
-      // Completely independent of RBD Prices and Sales Graph toggles!
-      const active = isLayoutEnabled() && table && rbdBdiv && isElementVisible(gbox);
+      // When leaving View back to Search (#gbox_tblrbdAllocations hidden), ALWAYS restore grid heights!
+      if (!table || !gbox || !isElementVisible(gbox)) {
+        if (ui.bottomSpacer) ui.bottomSpacer.hidden = true;
+        restoreOriginalGridHeights();
+        return;
+      }
+
+      const btnMetrics = findActionButtonsMetrics(gbox);
+      if (btnMetrics.btnContainer) {
+        btnMetrics.btnContainer.style.setProperty("clear", "both", "important");
+      }
+      syncBottomSpacer(gbox, btnMetrics);
+
+      const active = isLayoutEnabled() && rbdBdiv;
       if (!active) {
         restoreOriginalGridHeights();
         return;
       }
 
-      const gboxRect = gbox.getBoundingClientRect();
-
+      // 1. Compact ONLY upper small Segment View / Leg View jqGrid tables (never Search table)
       document.querySelectorAll(".ui-jqgrid-bdiv").forEach((bdiv) => {
         if (bdiv === rbdBdiv) return;
         if (bdiv.closest(".ui-dialog, .modal")) return;
         if (!isElementVisible(bdiv)) return;
-        const r = bdiv.getBoundingClientRect();
-        if (r.top < gboxRect.top) {
+        if (isUpperSegmentOrLegGrid(bdiv, gbox)) {
           if (!bdiv.hasAttribute("data-avtra-orig-h")) {
             bdiv.setAttribute("data-avtra-orig-h", bdiv.style.height || "");
           }
           bdiv.classList.add("avtra-upper-bdiv-compact");
+        } else if (bdiv.classList.contains("avtra-upper-bdiv-compact")) {
+          bdiv.classList.remove("avtra-upper-bdiv-compact");
         }
       });
 
+      // 2. Relax fixed heights on intermediate tab/grid wrappers inside View (stop before outer page root)
       let anc = gbox.parentElement;
-      for (let depth = 0; depth < 4 && anc && anc !== document.body; depth++) {
+      for (let depth = 0; depth < 5 && anc && anc !== document.body; depth++) {
+        if (anc.id === "I_invAllocation" || anc.querySelector("#gbox_tblLegAllocations")) break;
+        // Do not climb into a wrapper that holds hidden sibling views (e.g. Search grid container)
+        const gridsInAnc = anc.querySelectorAll(".ui-jqgrid");
+        let hasHiddenMainGrid = false;
+        for (let gi = 0; gi < gridsInAnc.length; gi++) {
+          if (gridsInAnc[gi] !== gbox && !isElementVisible(gridsInAnc[gi])) {
+            hasHiddenMainGrid = true;
+            break;
+          }
+        }
+        if (hasHiddenMainGrid) break;
+
         const cs = window.getComputedStyle(anc);
         if (anc.style.height && anc.style.height.endsWith("px")) {
           if (!anc.hasAttribute("data-avtra-orig-h")) {
@@ -1966,7 +2445,7 @@
           }
           anc.style.setProperty("height", "auto", "important");
         }
-        if (cs.maxHeight && cs.maxHeight.endsWith("px") && parseFloat(cs.maxHeight) < 600) {
+        if (cs.maxHeight && cs.maxHeight.endsWith("px") && parseFloat(cs.maxHeight) < 700) {
           if (!anc.hasAttribute("data-avtra-orig-h")) {
             anc.setAttribute("data-avtra-orig-h", anc.style.height || "");
           }
@@ -1979,50 +2458,50 @@
         rbdBdiv.setAttribute("data-avtra-orig-h", rbdBdiv.style.height || "");
       }
 
+      // 3. Single-equation viewport fit: never uses moving absolute button top as ceiling!
       const viewportH = getEffectiveViewportHeight();
-      const bdivTop = rbdBdiv.getBoundingClientRect().top;
-      const dockH =
-        ui.dock && !ui.dock.hidden ? ui.dock.getBoundingClientRect().height + 10 : 0;
-      const salesH =
-        ui.salesCard && !ui.salesCard.hidden
-          ? ui.salesCard.getBoundingClientRect().height + 10
-          : 0;
-      const btnMetrics = findActionButtonsMetrics(gbox);
+      const scrollY = window.scrollY || window.pageYOffset || 0;
 
-      const bottomCeiling =
-        btnMetrics.fixedTop !== null
-          ? Math.min(viewportH, btnMetrics.fixedTop - 6)
-          : viewportH - btnMetrics.barHeight;
+      let anchorDocBottom;
+      let goalDocBottom;
+
+      if (btnMetrics.fixedTop !== null) {
+        // Viewport-fixed footer bar
+        anchorDocBottom = getLowestInsertedWidgetBottom(gbox) + scrollY;
+        goalDocBottom = Math.min(viewportH - 12, btnMetrics.fixedTop + scrollY - 12);
+      } else {
+        // Normal flow or container-relative absolute buttons (covered by #avtra-bottom-spacer)
+        const spacerBottom =
+          ui.bottomSpacer && !ui.bottomSpacer.hidden
+            ? ui.bottomSpacer.getBoundingClientRect().bottom + scrollY
+            : 0;
+        const btnBottom = btnMetrics.lowestBtn
+          ? btnMetrics.lowestBtn.getBoundingClientRect().bottom + scrollY
+          : getLowestInsertedWidgetBottom(gbox) + scrollY + btnMetrics.barHeight;
+        anchorDocBottom = Math.max(btnBottom, spacerBottom);
+        goalDocBottom = viewportH - 14;
+      }
 
       const hasExpandedSubPanel =
         (isRbdPricesEnabled() && state.settings.matrixOpen && !state.settings.dockCollapsed) ||
-        (isSalesGraphEnabled() && !state.settings.salesGraphCollapsed);
-      const minGridH = hasExpandedSubPanel ? 160 : 220;
+        (isSalesGraphEnabled() && !state.settings.salesGraphCollapsed) ||
+        (isInvFinancialEnabled() && !state.settings.finCardCollapsed);
+      const minGridH = hasExpandedSubPanel ? 180 : 240;
 
-      let targetH = Math.max(
-        minGridH,
-        Math.floor(bottomCeiling - bdivTop - dockH - salesH - 10)
-      );
       const currentH = rbdBdiv.getBoundingClientRect().height;
+      const delta = goalDocBottom - anchorDocBottom;
+      const targetH = Math.max(minGridH, Math.floor(currentH + delta));
 
-      if (Math.abs(currentH - targetH) > 2) {
+      // 3px deadzone prevents any ResizeObserver feedback loop
+      if (Math.abs(targetH - currentH) > 3) {
         rbdBdiv.style.setProperty("height", `${targetH}px`, "important");
         rbdBdiv.style.setProperty("max-height", "none", "important");
-
-        if (btnMetrics.lowestBtn) {
-          const afterBtnBottom = btnMetrics.lowestBtn.getBoundingClientRect().bottom;
-          const overflow = Math.ceil(afterBtnBottom - (viewportH - 8));
-          if (overflow > 2 && targetH - overflow >= minGridH) {
-            targetH -= overflow;
-            rbdBdiv.style.setProperty("height", `${targetH}px`, "important");
-          }
-        }
       }
     });
   }
 
   /* ========================================================================
-   * 6. CUSTOM DOCK PANEL, RBD MATRIX & EMBEDDED NETWORK SALES GRAPH
+   * 6. CUSTOM DOCK PANEL & 2/3 SALES + 1/3 FINANCIAL ROW
    * ======================================================================== */
 
   function escapeHtml(val) {
@@ -2038,6 +2517,17 @@
     const root = document.documentElement;
     root.classList.toggle("avtra-rbd-prices-on", isRbdPricesEnabled());
     root.classList.toggle("avtra-inv-layout-on", isLayoutEnabled());
+    root.classList.toggle("avtra-search-rev-on", isSearchRevenueEnabled());
+  }
+
+  function ensureTooltipMounted() {
+    if (!ui.tooltip && document.body) {
+      const tip = document.createElement("div");
+      tip.id = "avtra-rbd-tooltip";
+      tip.hidden = true;
+      document.body.appendChild(tip);
+      ui.tooltip = tip;
+    }
   }
 
   function computeDaysToDeparture(depDate, fallbackText) {
@@ -2057,7 +2547,7 @@
 
   function ensureUiMounted() {
     if (!ui.dock) buildDockDom();
-    if (!ui.salesCard) buildSalesCardDom();
+    if (!ui.analyticsRow) buildAnalyticsRowDom();
 
     if (!ui.miniBtn) {
       const btn = document.createElement("button");
@@ -2074,22 +2564,25 @@
       ui.miniBtn = btn;
     }
 
-    if (!ui.tooltip) {
-      const tip = document.createElement("div");
-      tip.id = "avtra-rbd-tooltip";
-      tip.hidden = true;
-      document.body.appendChild(tip);
-      ui.tooltip = tip;
+    ensureTooltipMounted();
+
+    if (!ui.bottomSpacer) {
+      const sp = document.createElement("div");
+      sp.id = "avtra-bottom-spacer";
+      sp.hidden = true;
+      ui.bottomSpacer = sp;
     }
 
-    // Order right after #gbox_tblrbdAllocations: [ #avtra-rbd-dock ] -> [ #avtra-sales-card ]
     const gbox = document.getElementById(GBOX_ID);
     if (gbox) {
       if (gbox.nextElementSibling !== ui.dock) {
         gbox.insertAdjacentElement("afterend", ui.dock);
       }
-      if (ui.dock.nextElementSibling !== ui.salesCard) {
-        ui.dock.insertAdjacentElement("afterend", ui.salesCard);
+      if (ui.dock.nextElementSibling !== ui.analyticsRow) {
+        ui.dock.insertAdjacentElement("afterend", ui.analyticsRow);
+      }
+      if (ui.analyticsRow.nextElementSibling !== ui.bottomSpacer) {
+        ui.analyticsRow.insertAdjacentElement("afterend", ui.bottomSpacer);
       }
     }
   }
@@ -2140,7 +2633,7 @@
           <input type="checkbox" data-role="chk-show-uzs">
           <span>Показывать UZS</span>
         </label>
-        <label class="avtra-chk" title="Модуль адаптивной высоты таблиц (также переключается отдельно в Popup расширения)">
+        <label class="avtra-chk" title="Модуль адаптивной высоты таблиц">
           <input type="checkbox" data-role="chk-fullscreen">
           <span>На весь экран</span>
         </label>
@@ -2203,26 +2696,30 @@
     syncControlsFromSettings();
   }
 
-  function buildSalesCardDom() {
-    const card = document.createElement("section");
-    card.id = "avtra-sales-card";
-    card.hidden = true;
+  function buildAnalyticsRowDom() {
+    const row = document.createElement("div");
+    row.id = "avtra-analytics-row";
+    row.hidden = true;
 
-    card.innerHTML = `
+    // 2/3 Left: Rate of Seat Sale
+    const salesCard = document.createElement("section");
+    salesCard.id = "avtra-sales-card";
+    salesCard.hidden = true;
+    salesCard.innerHTML = `
       <div class="avtra-sales-hdr">
         <span class="avtra-sales-title" data-role="sales-title">Rate of Seat Sale</span>
         <div class="avtra-sales-kpis" data-role="sales-kpis"></div>
 
         <select class="avtra-ctrl-select" data-role="sales-group" title="Разбивка графика продаж">
-          <option value="cabin">By Cabin Class</option>
-          <option value="channel">По каналам продаж</option>
-          <option value="cumulative">Накопительно</option>
+          <option value="cabin">By Cabin</option>
+          <option value="channel">По каналам</option>
+          <option value="cumulative">Накопит.</option>
         </select>
 
         <select class="avtra-ctrl-select" data-role="sales-status" title="Фильтр статусов бронирования">
-          <option value="ACTIVE">Активные (Conf/TL)</option>
-          <option value="CONFIRMED">Только Confirmed</option>
-          <option value="ALL">Все статусы</option>
+          <option value="ACTIVE">Conf + TL</option>
+          <option value="CONFIRMED">Confirmed</option>
+          <option value="ALL">Все</option>
         </select>
 
         <div class="avtra-seg-group" role="group" aria-label="Период продаж">
@@ -2233,15 +2730,14 @@
         </div>
 
         <div class="avtra-sales-dates">
-          <span>From</span>
-          <input type="date" class="avtra-date-input" data-role="sales-from">
-          <span>To</span>
-          <input type="date" class="avtra-date-input" data-role="sales-to">
+          <input type="date" class="avtra-date-input" data-role="sales-from" title="Дата начала (From)">
+          <span>–</span>
+          <input type="date" class="avtra-date-input" data-role="sales-to" title="Дата окончания (To)">
         </div>
 
         <div class="avtra-dock-actions">
-          <button type="button" class="avtra-btn" data-role="sales-refresh" title="Обновить график продаж рейса">↻</button>
-          <button type="button" class="avtra-btn" data-role="sales-collapse">Свернуть ▴</button>
+          <button type="button" class="avtra-btn" data-role="sales-refresh" title="Обновить график продаж">↻</button>
+          <button type="button" class="avtra-btn" data-role="sales-collapse">▴</button>
         </div>
       </div>
 
@@ -2251,24 +2747,51 @@
       </div>
     `;
 
-    ui.salesCard = card;
-    ui.salesTitle = card.querySelector('[data-role="sales-title"]');
-    ui.salesKpis = card.querySelector('[data-role="sales-kpis"]');
-    ui.salesGroupSelect = card.querySelector('[data-role="sales-group"]');
-    ui.salesStatusSelect = card.querySelector('[data-role="sales-status"]');
-    ui.salesRangeBtns = Array.from(card.querySelectorAll("[data-srange]"));
-    ui.salesFromInput = card.querySelector('[data-role="sales-from"]');
-    ui.salesToInput = card.querySelector('[data-role="sales-to"]');
-    ui.salesRefreshBtn = card.querySelector('[data-role="sales-refresh"]');
-    ui.salesCollapseBtn = card.querySelector('[data-role="sales-collapse"]');
-    ui.salesBody = card.querySelector('[data-role="sales-body"]');
-    ui.salesChartWrap = card.querySelector('[data-role="sales-chart-wrap"]');
-    ui.salesLegend = card.querySelector('[data-role="sales-legend"]');
+    // 1/3 Right: Financial Summary (Revenue, Avg Ticket, LF%)
+    const finCard = document.createElement("section");
+    finCard.id = "avtra-fin-card";
+    finCard.hidden = true;
+    finCard.setAttribute("data-fin-tip-trigger", "1");
+    finCard.innerHTML = `
+      <div class="avtra-fin-hdr">
+        <span class="avtra-fin-title" data-role="fin-title">Financial</span>
+        <span class="avtra-fin-rate-note" data-role="fin-rate-note"></span>
+        <div class="avtra-dock-actions">
+          <button type="button" class="avtra-btn" data-role="fin-refresh" title="Обновить финансовую сводку рейса">↻</button>
+          <button type="button" class="avtra-btn" data-role="fin-collapse">▴</button>
+        </div>
+      </div>
+      <div class="avtra-fin-body" data-role="fin-body"></div>
+    `;
 
-    bindSalesEvents();
+    row.append(salesCard, finCard);
+    ui.analyticsRow = row;
+    ui.salesCard = salesCard;
+    ui.finCard = finCard;
+
+    ui.salesTitle = salesCard.querySelector('[data-role="sales-title"]');
+    ui.salesKpis = salesCard.querySelector('[data-role="sales-kpis"]');
+    ui.salesGroupSelect = salesCard.querySelector('[data-role="sales-group"]');
+    ui.salesStatusSelect = salesCard.querySelector('[data-role="sales-status"]');
+    ui.salesRangeBtns = Array.from(salesCard.querySelectorAll("[data-srange]"));
+    ui.salesFromInput = salesCard.querySelector('[data-role="sales-from"]');
+    ui.salesToInput = salesCard.querySelector('[data-role="sales-to"]');
+    ui.salesRefreshBtn = salesCard.querySelector('[data-role="sales-refresh"]');
+    ui.salesCollapseBtn = salesCard.querySelector('[data-role="sales-collapse"]');
+    ui.salesBody = salesCard.querySelector('[data-role="sales-body"]');
+    ui.salesChartWrap = salesCard.querySelector('[data-role="sales-chart-wrap"]');
+    ui.salesLegend = salesCard.querySelector('[data-role="sales-legend"]');
+
+    ui.finTitle = finCard.querySelector('[data-role="fin-title"]');
+    ui.finRateNote = finCard.querySelector('[data-role="fin-rate-note"]');
+    ui.finRefreshBtn = finCard.querySelector('[data-role="fin-refresh"]');
+    ui.finCollapseBtn = finCard.querySelector('[data-role="fin-collapse"]');
+    ui.finBody = finCard.querySelector('[data-role="fin-body"]');
+
+    bindAnalyticsEvents();
   }
 
-  function bindSalesEvents() {
+  function bindAnalyticsEvents() {
     ui.salesGroupSelect.addEventListener("change", () => {
       const val = ui.salesGroupSelect.value;
       state.settings.salesGroupBy = val;
@@ -2316,15 +2839,33 @@
 
     ui.salesRefreshBtn.addEventListener("click", () => {
       tryRecoverStateFromPage();
-      if (state.flightId) {
-        ensureSalesGraphLoaded(state.flightId, true);
-      }
+      if (state.flightId) ensureSalesGraphLoaded(state.flightId, true);
     });
 
     ui.salesCollapseBtn.addEventListener("click", () => {
       state.settings.salesGraphCollapsed = !state.settings.salesGraphCollapsed;
       persistSettingsPatch({
         fields: { salesGraphCollapsed: state.settings.salesGraphCollapsed },
+      });
+      syncControlsFromSettings();
+      scheduleRender(10);
+    });
+
+    ui.finRefreshBtn.addEventListener("click", () => {
+      tryRecoverStateFromPage();
+      sendBridgeRequest("GET_USD_RATE", null, 2000).then((resp) => {
+        if (resp && resp.ok && resp.data && resp.data.rateInfo) {
+          state.cbuRate = resp.data.rateInfo;
+          scheduleRender(10);
+        }
+      });
+      if (state.flightId) ensureFinancialLoaded(state.flightId, true);
+    });
+
+    ui.finCollapseBtn.addEventListener("click", () => {
+      state.settings.finCardCollapsed = !state.settings.finCardCollapsed;
+      persistSettingsPatch({
+        fields: { finCardCollapsed: state.settings.finCardCollapsed },
       });
       syncControlsFromSettings();
       scheduleRender(10);
@@ -2356,7 +2897,8 @@
     if (ui.salesCard) {
       ui.salesGroupSelect.value = cfg.salesGroupBy || "cabin";
       ui.salesStatusSelect.value = cfg.salesStatusFilter || "ACTIVE";
-      const isCustom = state.salesCustomDatesFlightId && state.salesCustomDatesFlightId === state.flightId;
+      const isCustom =
+        state.salesCustomDatesFlightId && state.salesCustomDatesFlightId === state.flightId;
       ui.salesRangeBtns.forEach((btn) => {
         const d = Number(btn.getAttribute("data-srange"));
         btn.classList.toggle("is-active", !isCustom && d === Number(cfg.salesRangeDays || 30));
@@ -2367,10 +2909,17 @@
       if (document.activeElement !== ui.salesToInput && state.salesEndStr) {
         ui.salesToInput.value = toIsoInputDate(state.salesEndStr);
       }
-      const collapsed = !!cfg.salesGraphCollapsed;
-      ui.salesCard.classList.toggle("is-collapsed", collapsed);
-      ui.salesBody.hidden = collapsed;
-      ui.salesCollapseBtn.textContent = collapsed ? "Развернуть ▾" : "Свернуть ▴";
+      const sCollapsed = !!cfg.salesGraphCollapsed;
+      ui.salesCard.classList.toggle("is-collapsed", sCollapsed);
+      ui.salesBody.hidden = sCollapsed;
+      ui.salesCollapseBtn.textContent = sCollapsed ? "▾" : "▴";
+    }
+
+    if (ui.finCard) {
+      const fCollapsed = !!cfg.finCardCollapsed;
+      ui.finCard.classList.toggle("is-collapsed", fCollapsed);
+      ui.finBody.hidden = fCollapsed;
+      ui.finCollapseBtn.textContent = fCollapsed ? "▾" : "▴";
     }
   }
 
@@ -2503,7 +3052,7 @@
   }
 
   /* ========================================================================
-   * 6B. SVG CHART RENDERER FOR RATE OF SEAT SALE
+   * 6B. RENDERERS FOR 2/3 SALES GRAPH + 1/3 FINANCIAL SUMMARY
    * ======================================================================== */
 
   function computeNiceStep(maxVal) {
@@ -2516,33 +3065,45 @@
     return Math.ceil(maxVal / 6 / 10) * 10;
   }
 
-  function renderSalesGraphCard(table, rbdModel) {
-    if (!ui.salesCard) return;
+  function renderAnalyticsRow(table, rbdModel) {
+    if (!ui.analyticsRow) return;
     const gridVisible = !!(table && isElementVisible(document.getElementById(GBOX_ID)));
+    const showSales = isSalesGraphEnabled();
+    const showFin = isInvFinancialEnabled();
 
-    if (!isSalesGraphEnabled() || !gridVisible) {
-      ui.salesCard.hidden = true;
+    if (!gridVisible || (!showSales && !showFin)) {
+      ui.analyticsRow.hidden = true;
       return;
     }
 
-    ui.salesCard.hidden = false;
+    ui.analyticsRow.hidden = false;
     syncControlsFromSettings();
+
+    renderSalesGraphCard(showSales, rbdModel);
+    renderFinancialCard(showFin, rbdModel);
+  }
+
+  function renderSalesGraphCard(showSales, rbdModel) {
+    if (!ui.salesCard) return;
+    if (!showSales) {
+      ui.salesCard.hidden = true;
+      return;
+    }
+    ui.salesCard.hidden = false;
 
     const alloc = state.allocation;
     const fltNo =
       (alloc && alloc.flightDesignator) ||
       (rbdModel && rbdModel.domMeta.flightDesignator) ||
       "";
-    const route = (rbdModel && rbdModel.routeKey) || "";
-    const depShort = ((rbdModel && rbdModel.depDateStr) || "").split(" ")[0];
-    const titleSuffix = [fltNo, route, depShort].filter(Boolean).join(" · ");
+    const depShort = ((rbdModel && rbdModel.depDateStr) || "").split(" ")[0].slice(0, 5);
+    const titleSuffix = [fltNo, depShort].filter(Boolean).join(" · ");
     ui.salesTitle.textContent = titleSuffix
       ? `Rate of Seat Sale (${titleSuffix})`
       : "Rate of Seat Sale";
 
     if (!state.flightId) {
-      ui.salesKpis.innerHTML =
-        '<span class="avtra-kpi-chip">Нажмите ↻ у рейса для загрузки графика</span>';
+      ui.salesKpis.innerHTML = '<span class="avtra-kpi-chip">Нажмите ↻ у рейса</span>';
       if (!state.settings.salesGraphCollapsed) {
         ui.salesChartWrap.innerHTML =
           '<div class="avtra-sales-empty">Ожидание ID открытого рейса…</div>';
@@ -2552,19 +3113,17 @@
     }
 
     if (state.loadingSales && !state.salesTuples) {
-      ui.salesKpis.innerHTML = '<span class="avtra-kpi-chip">Загрузка продаж…</span>';
+      ui.salesKpis.innerHTML = '<span class="avtra-kpi-chip">Загрузка…</span>';
       if (!state.settings.salesGraphCollapsed) {
         ui.salesChartWrap.innerHTML =
-          '<div class="avtra-sales-empty">Загрузка данных FLABookingSummary/loadGraph…</div>';
+          '<div class="avtra-sales-empty">Загрузка графика продаж…</div>';
         ui.salesLegend.innerHTML = "";
       }
       return;
     }
 
     if (state.lastSalesError && !state.salesTuples) {
-      ui.salesKpis.innerHTML = `<span class="avtra-kpi-chip">Ошибка: ${escapeHtml(
-        state.lastSalesError
-      )}</span>`;
+      ui.salesKpis.innerHTML = `<span class="avtra-kpi-chip">Ошибка</span>`;
       if (!state.settings.salesGraphCollapsed) {
         ui.salesChartWrap.innerHTML = `<div class="avtra-sales-empty">${escapeHtml(
           state.lastSalesError
@@ -2592,20 +3151,20 @@
       ? `${salesModel.peakVal} (${salesModel.peakDay.shortLabel})`
       : "0";
     ui.salesKpis.innerHTML = `
-      <span class="avtra-kpi-chip">За период: ${salesModel.totalSold} мест</span>
-      <span class="avtra-kpi-chip">Пик: ${escapeHtml(peakLabel)}</span>
-      <span class="avtra-kpi-chip">Посл. день: ${salesModel.lastDaySold}</span>
+      <span class="avtra-kpi-chip">Σ ${salesModel.totalSold}</span>
+      <span class="avtra-kpi-chip">Пик ${escapeHtml(peakLabel)}</span>
+      <span class="avtra-kpi-chip">Посл. ${salesModel.lastDaySold}</span>
     `;
 
     if (state.settings.salesGraphCollapsed) return;
 
-    // Build responsive crisp SVG line chart matching Avtra Kendo Dataviz style
-    const wrapW = Math.max(560, ui.salesChartWrap.clientWidth || 860);
-    const svgH = 154;
-    const padL = 40;
-    const padR = 14;
-    const padT = 10;
-    const padB = 38;
+    const measuredW = Math.round(ui.salesChartWrap.getBoundingClientRect().width);
+    const wrapW = Math.max(440, measuredW || 820);
+    const svgH = 146;
+    const padL = 44;
+    const padR = 12;
+    const padT = 8;
+    const padB = 34;
     const plotW = wrapW - padL - padR;
     const plotH = svgH - padT - padB;
 
@@ -2627,23 +3186,22 @@
       const y = yAt(yVal).toFixed(1);
       gridSvg += `
         <line x1="${padL}" y1="${y}" x2="${padL + plotW}" y2="${y}" stroke="#e2e8f0" stroke-width="1"/>
-        <text x="${padL - 6}" y="${Number(y) + 3.5}" text-anchor="end" font-size="10" fill="#486581">${yVal}</text>
+        <text x="${padL - 5}" y="${Number(y) + 3.5}" text-anchor="end" font-size="9.5" fill="#486581">${yVal}</text>
       `;
     }
 
-    const labelEvery = n > 60 ? 4 : n > 36 ? 2 : 1;
+    const labelEvery = n > 65 ? 5 : n > 42 ? 3 : n > 24 ? 2 : 1;
     for (let i = 0; i < n; i++) {
       const x = xAt(i).toFixed(1);
       gridSvg += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${padT + plotH}" stroke="#f1f5f9" stroke-width="1"/>`;
       if (i % labelEvery === 0 || i === n - 1) {
         const lbl = escapeHtml(salesModel.days[i].shortLabel);
-        const ly = padT + plotH + 13;
-        gridSvg += `<text x="${x}" y="${ly}" text-anchor="end" font-size="9.5" fill="#334e68" transform="rotate(-42 ${x} ${ly})">${lbl}</text>`;
+        const ly = padT + plotH + 12;
+        gridSvg += `<text x="${x}" y="${ly}" text-anchor="end" font-size="9" fill="#334e68" transform="rotate(-40 ${x} ${ly})">${lbl}</text>`;
       }
     }
 
-    // Axis title "Sale"
-    gridSvg += `<text x="11" y="${padT + plotH / 2}" text-anchor="middle" font-size="10" fill="#486581" transform="rotate(-90 11 ${
+    gridSvg += `<text x="10" y="${padT + plotH / 2}" text-anchor="middle" font-size="9.5" fill="#486581" transform="rotate(-90 10 ${
       padT + plotH / 2
     })">Sale</text>`;
 
@@ -2653,14 +3211,13 @@
       const pts = s.values.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(" ");
       linesSvg += `<polyline fill="none" stroke="${s.color}" stroke-width="2" points="${pts}"/>`;
       s.values.forEach((v, i) => {
-        if (n > 50 && v === 0 && i > 0 && i < n - 1) return;
+        if (n > 45 && v === 0 && i > 0 && i < n - 1) return;
         dotsSvg += `<circle cx="${xAt(i).toFixed(1)}" cy="${yAt(v).toFixed(
           1
-        )}" r="3.2" fill="#ffffff" stroke="${s.color}" stroke-width="1.9"/>`;
+        )}" r="3" fill="#ffffff" stroke="${s.color}" stroke-width="1.8"/>`;
       });
     });
 
-    // Transparent hover hit-columns for instant day tooltip
     const colW = n <= 1 ? plotW : plotW / (n - 1);
     let hitSvg = "";
     for (let i = 0; i < n; i++) {
@@ -2674,7 +3231,7 @@
     }
 
     ui.salesChartWrap.innerHTML = `
-      <svg class="avtra-sales-svg" viewBox="0 0 ${wrapW} ${svgH}" preserveAspectRatio="none">
+      <svg class="avtra-sales-svg" viewBox="0 0 ${wrapW} ${svgH}">
         ${gridSvg}
         <rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="none" stroke="#cbd5e1" stroke-width="1"/>
         ${linesSvg}
@@ -2697,6 +3254,163 @@
         `;
       })
       .join("");
+  }
+
+  function renderFinancialCard(showFin, rbdModel) {
+    if (!ui.finCard) return;
+    if (!showFin) {
+      ui.finCard.hidden = true;
+      return;
+    }
+    ui.finCard.hidden = false;
+
+    const route = (rbdModel && rbdModel.routeKey) || "";
+    ui.finTitle.textContent = route ? `Financial (${route})` : "Financial";
+    ui.finRateNote.textContent =
+      state.cbuRate && state.cbuRate.rate
+        ? `ЦБУ: ${Math.round(state.cbuRate.rate).toLocaleString("en-US")}`
+        : "";
+
+    if (!state.flightId) {
+      if (!state.settings.finCardCollapsed) {
+        ui.finBody.innerHTML = '<div class="avtra-sales-empty">Нажмите ↻ у рейса…</div>';
+      }
+      return;
+    }
+
+    if (state.loadingFin && !state.finRows) {
+      if (!state.settings.finCardCollapsed) {
+        ui.finBody.innerHTML = '<div class="avtra-sales-empty">Загрузка Financial…</div>';
+      }
+      return;
+    }
+
+    if (state.lastFinError && !state.finRows) {
+      if (!state.settings.finCardCollapsed) {
+        ui.finBody.innerHTML = `<div class="avtra-sales-empty">${escapeHtml(
+          state.lastFinError
+        )}</div>`;
+      }
+      return;
+    }
+
+    const fin = buildFinancialModel(
+      state.finRows || [],
+      route,
+      rbdModel,
+      state.cbuRate
+    );
+    state.lastFinModel = fin;
+
+    if (state.settings.finCardCollapsed) {
+      const quickUsd =
+        fin.totalUsdFloor !== null ? `≈ $${fin.totalUsdFloor.toLocaleString("en-US")}` : "";
+      const quickLf = fin.lfPct !== null ? ` · LF ${fin.lfPct.toFixed(1)}%` : "";
+      const quickAvg =
+        fin.avgUsdFloor !== null ? ` · Avg ≈ $${fin.avgUsdFloor.toLocaleString("en-US")}` : "";
+      ui.finRateNote.textContent = `${quickUsd}${quickAvg}${quickLf}`;
+      return;
+    }
+
+    const revMain =
+      fin.totalUsdFloor !== null
+        ? `≈ $${fin.totalUsdFloor.toLocaleString("en-US")}`
+        : `${Math.round(fin.totalRev).toLocaleString("en-US")} ${fin.currency}`;
+    const revSub =
+      fin.currency === "UZS"
+        ? `${Math.round(fin.totalRev).toLocaleString("en-US")} UZS`
+        : fin.rate
+          ? `Курс ЦБУ ${fin.rate.toLocaleString("en-US")}`
+          : "";
+
+    const avgMain =
+      fin.avgUsdFloor !== null
+        ? `≈ $${fin.avgUsdFloor.toLocaleString("en-US")}`
+        : fin.avgRawFloor !== null
+          ? `${fin.avgRawFloor.toLocaleString("en-US")} ${fin.currency}`
+          : "—";
+    const infNote = fin.infants > 0 ? ` (+${fin.infants} inf)` : "";
+    const avgSub =
+      fin.seatsForAvg > 0
+        ? `${fin.seatsForAvg} бил.${infNote}${
+            fin.currency === "UZS" && fin.avgRawFloor
+              ? ` · ${(fin.avgRawFloor / 1000000).toFixed(2)}M`
+              : ""
+          }`
+        : "Нет проданных мест";
+
+    const lfVal = fin.lfPct !== null ? Math.min(100, Math.max(0, fin.lfPct)) : 0;
+    const lfTier = lfVal >= 68 ? "high" : lfVal >= 40 ? "med" : "low";
+    const lfText = fin.lfPct !== null ? `${fin.lfPct.toFixed(1)}%` : "—";
+    const lfSeatsText =
+      fin.capacity > 0 ? `${fin.seatsForLf}/${fin.capacity}` : `${fin.seatsForLf} мест`;
+    const freeSeats =
+      fin.capacity > 0 ? Math.max(0, fin.capacity - fin.seatsForLf) : null;
+
+    const mixSegmentsHtml = fin.channels
+      .map(
+        (c) =>
+          `<div class="avtra-mix-seg" style="width:${Math.max(
+            2,
+            c.sharePct
+          ).toFixed(1)}%;background:${c.color}"></div>`
+      )
+      .join("");
+
+    const mixLabelsHtml = fin.channels
+      .slice(0, 4)
+      .map(
+        (c) => `
+          <span class="avtra-mix-ch-item">
+            <span class="avtra-legend-swatch" style="background:${c.color}"></span>
+            <span>${escapeHtml(c.channel)} ${Math.round(c.sharePct)}%</span>
+          </span>
+        `
+      )
+      .join("");
+
+    const otherUsd =
+      fin.otherRev > 0 && fin.rate && fin.currency === "UZS"
+        ? `Штрафы: ≈$${Math.floor(fin.otherRev / fin.rate).toLocaleString("en-US")}`
+        : "";
+
+    ui.finBody.innerHTML = `
+      <div class="avtra-fin-grid">
+        <div class="avtra-fin-tile is-revenue">
+          <div class="avtra-fin-lbl">Revenue (Total)</div>
+          <div class="avtra-fin-main">${escapeHtml(revMain)}</div>
+          <div class="avtra-fin-sub">${escapeHtml(revSub)}</div>
+        </div>
+
+        <div class="avtra-fin-tile">
+          <div class="avtra-fin-lbl">Средний билет</div>
+          <div class="avtra-fin-main">${escapeHtml(avgMain)}</div>
+          <div class="avtra-fin-sub">${escapeHtml(avgSub)}</div>
+        </div>
+
+        <div class="avtra-fin-tile">
+          <div class="avtra-fin-lbl">Load Factor</div>
+          <div class="avtra-lf-row">
+            <div class="avtra-fin-main avtra-lf-text-${lfTier}">${escapeHtml(lfText)}</div>
+            <div class="avtra-lf-seats">${escapeHtml(lfSeatsText)}</div>
+          </div>
+          <div class="avtra-lf-track">
+            <div class="avtra-lf-fill avtra-lf-${lfTier}" style="width:${lfVal.toFixed(1)}%"></div>
+          </div>
+          <div class="avtra-fin-sub">${
+            freeSeats !== null ? `Свободно: ${freeSeats} мест` : ""
+          }</div>
+        </div>
+      </div>
+
+      <div class="avtra-fin-mix">
+        <div class="avtra-mix-bar">${mixSegmentsHtml}</div>
+        <div class="avtra-mix-meta">
+          <div class="avtra-mix-channels">${mixLabelsHtml || "Нет данных по каналам"}</div>
+          ${otherUsd ? `<span>${escapeHtml(otherUsd)}</span>` : ""}
+        </div>
+      </div>
+    `;
   }
 
   function buildSalesDayTooltipHtml(dayIdx) {
@@ -2726,6 +3440,70 @@
         </thead>
         <tbody>${chRows}</tbody>
       </table>
+    `;
+  }
+
+  function buildFinancialTooltipHtml(finModel, customTitle) {
+    const fin = finModel || state.lastFinModel;
+    if (!fin || fin.totalRev <= 0) return "";
+    const titleLabel = customTitle || "Financial Summary — По каналам и типам";
+
+    const fmtUsd = (rawRev) => {
+      if (fin.currency === "USD") return `$${Math.floor(rawRev).toLocaleString("en-US")}`;
+      if (fin.currency === "UZS" && fin.rate) {
+        return `≈ $${Math.floor(rawRev / fin.rate).toLocaleString("en-US")}`;
+      }
+      return "—";
+    };
+
+    const chRows = fin.channels
+      .map((c) => {
+        const avgCh =
+          c.seats > 0 && c.usdFloor !== null
+            ? `≈ $${Math.floor(c.usdFloor / c.seats).toLocaleString("en-US")}`
+            : "—";
+        return `
+          <tr>
+            <td><strong>${escapeHtml(c.channel)}</strong></td>
+            <td style="text-align:right">${c.seats}${c.infants ? ` (+${c.infants} inf)` : ""}</td>
+            <td style="text-align:right">${Math.round(c.rev).toLocaleString("en-US")} ${escapeHtml(fin.currency)}</td>
+            <td style="text-align:right">${escapeHtml(fmtUsd(c.rev))}</td>
+            <td style="text-align:right">${escapeHtml(avgCh)}</td>
+            <td style="text-align:right">${c.sharePct.toFixed(1)}%</td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    return `
+      <div class="avtra-tip-hdr">
+        <span>${escapeHtml(titleLabel)}</span>
+        <span class="avtra-tip-sub">Total: ${escapeHtml(fmtUsd(fin.totalRev))} (${Math.round(
+          fin.totalRev
+        ).toLocaleString("en-US")} ${escapeHtml(fin.currency)})</span>
+      </div>
+      <table class="avtra-tip-table">
+        <thead>
+          <tr>
+            <th>Канал</th>
+            <th style="text-align:right">Места</th>
+            <th style="text-align:right">Выручка</th>
+            <th style="text-align:right">USD</th>
+            <th style="text-align:right">Avg/бил</th>
+            <th style="text-align:right">Доля</th>
+          </tr>
+        </thead>
+        <tbody>${chRows}</tbody>
+      </table>
+      <div class="avtra-tip-note">
+        Ticketed: ${escapeHtml(fmtUsd(fin.confirmedRev))} · Time Limit: ${escapeHtml(
+          fmtUsd(fin.timeLimitRev)
+        )} · Other/Штрафы: ${escapeHtml(fmtUsd(fin.otherRev))}${
+          state.cbuRate
+            ? ` · ЦБУ: 1$ = ${state.cbuRate.rate.toLocaleString("en-US")} UZS (${state.cbuRate.date})`
+            : ""
+        }
+      </div>
     `;
   }
 
@@ -3222,19 +4000,422 @@
   }
 
   /* ========================================================================
+   * 6D. INVENTORY SEARCH FLIGHTS TABLE — REVENUE ($) COLUMN
+   * ======================================================================== */
+
+  function ensureCbuRateLoaded() {
+    if (state.cbuRate || cbuRateRequested) return;
+    cbuRateRequested = true;
+    sendBridgeRequest("GET_USD_RATE", null, 2500).then((resp) => {
+      cbuRateRequested = false;
+      if (resp && resp.ok && resp.data && resp.data.rateInfo) {
+        state.cbuRate = resp.data.rateInfo;
+        scheduleRender(20);
+      }
+    });
+  }
+
+  function findSearchFlightsGrid() {
+    let table = document.getElementById(SEARCH_GRID_ID);
+    if (!table) {
+      const candidates = document.querySelectorAll("table.ui-jqgrid-btable");
+      for (let i = 0; i < candidates.length; i++) {
+        const t = candidates[i];
+        if (t.id === GRID_ID) continue;
+        const gv = t.closest(".ui-jqgrid-view");
+        const hdr = (gv && gv.querySelector(".ui-jqgrid-hdiv")?.textContent || "").toLowerCase();
+        if (hdr.includes("load factor") && hdr.includes("authorised")) {
+          table = t;
+          break;
+        }
+      }
+    }
+    if (!table) return { table: null, gview: null, gbox: null };
+    const gview = table.closest(".ui-jqgrid-view");
+    const gbox = table.closest(".ui-jqgrid");
+    return { table, gview, gbox };
+  }
+
+  function parseFlightCellMeta(tr) {
+    const cells = tr.cells;
+    let blob = "";
+    for (let i = 0; i < Math.min(cells.length, 4); i++) {
+      const td = cells[i];
+      if (td.classList.contains("avtra-search-rev-td")) continue;
+      if (window.getComputedStyle(td).display === "none") continue;
+      const txt = (td.textContent || "").trim();
+      if (txt.includes("/")) {
+        blob = txt;
+        break;
+      }
+    }
+    if (!blob && cells.length > 0) blob = (cells[0].textContent || "").trim();
+    const norm = blob.replace(/\s+/g, " ").trim();
+
+    const fltMatch = /([A-Z0-9]{2,8})\s*\/\s*([A-Z]{3})\s*-\s*([A-Z]{3})/i.exec(norm);
+    const depMatch = /([A-Za-z]{3},\s*\d{1,2}\s+[A-Za-z]{3}\s+\d{1,2}:\d{2})/.exec(norm);
+
+    return {
+      sig: `${tr.id || ""}|${norm.slice(0, 80)}`,
+      designator: fltMatch ? fltMatch[1].toUpperCase() : "",
+      route: fltMatch ? `${fltMatch[2].toUpperCase()}-${fltMatch[3].toUpperCase()}` : "",
+      depText: depMatch ? normalizeSearchKeyPart(depMatch[1]) : "",
+    };
+  }
+
+  function resolveSearchRowFlightId(table, tr, rowIdx) {
+    const meta = parseFlightCellMeta(tr);
+    const cachedFid = tr.getAttribute("data-avtra-search-fid");
+    const cachedSig = tr.getAttribute("data-avtra-row-sig");
+    if (cachedFid && cachedSig === meta.sig) {
+      return { fid: cachedFid, meta };
+    }
+
+    let fid = "";
+
+    // 1. Explicit DOM data attributes or hidden jqGrid flightID cell
+    const attrCarrier = tr.hasAttribute("data-flightid") || tr.hasAttribute("data-flight-id")
+      ? tr
+      : tr.querySelector("[data-flightid], [data-flight-id], [flightid]");
+    if (attrCarrier) {
+      const v =
+        attrCarrier.getAttribute("data-flightid") ||
+        attrCarrier.getAttribute("data-flight-id") ||
+        attrCarrier.getAttribute("flightid") ||
+        "";
+      if (/^\d+$/.test(v.trim())) fid = v.trim();
+    }
+
+    if (!fid) {
+      const idCells = tr.querySelectorAll(
+        'td[aria-describedby$="_flightID"], td[aria-describedby$="_flightId"], td[aria-describedby$="_fltId"]'
+      );
+      for (let i = 0; i < idCells.length; i++) {
+        const v = (idCells[i].textContent || "").trim();
+        if (/^\d+$/.test(v)) {
+          fid = v;
+          break;
+        }
+      }
+    }
+
+    if (!fid) {
+      const clickEl = tr.querySelector("a, [onclick]");
+      if (clickEl) {
+        const raw = `${clickEl.getAttribute("onclick") || ""} ${clickEl.getAttribute("href") || ""}`;
+        const m = /(?:flightID|flightId|\()\s*['"=:\s]*(\d{4,})/i.exec(raw);
+        if (m) fid = m[1];
+        else if (clickEl.id && /^\d{4,}$/.test(clickEl.id.trim())) {
+          fid = clickEl.id.trim();
+        }
+      }
+    }
+
+    // 2. jQuery / jqGrid rowData in MAIN world
+    if (!fid) {
+      const jq = window.jQuery || window.$;
+      if (typeof jq === "function") {
+        try {
+          if (tr.id && jq.fn && jq.fn.jqGrid) {
+            const rd = jq(table).jqGrid("getRowData", tr.id);
+            const cand = rd && (rd.flightID || rd.flightId || rd.fltID);
+            if (cand && /^\d+$/.test(String(cand).trim())) {
+              fid = String(cand).trim();
+            }
+          }
+          if (!fid) {
+            const d = jq(tr).data();
+            const cand = d && (d.flightID || d.flightId);
+            if (cand && /^\d+$/.test(String(cand).trim())) fid = String(cand).trim();
+          }
+        } catch (_e) {
+          // ignore
+        }
+      }
+    }
+
+    // 3. Row id itself if known flightID or >= 4-digit ID (excludes 1..20 row indices)
+    if (!fid && tr.id) {
+      const cleanId = tr.id.trim();
+      if (
+        /^\d+$/.test(cleanId) &&
+        (state.searchFlightsById.has(cleanId) || cleanId.length >= 4)
+      ) {
+        fid = cleanId;
+      }
+    }
+
+    // 4. Exact match from intercepted getAllocLegData payload
+    if (!fid && meta.designator && meta.route && meta.depText) {
+      const key = `${meta.designator}|${meta.route}|${meta.depText}`;
+      if (state.searchFlightsByKey.has(key)) {
+        fid = state.searchFlightsByKey.get(key);
+      }
+    }
+
+    // 5. Ordered fallback against latest expanded getAllocLegData rows
+    if (!fid && rowIdx < state.lastSearchExpandedRows.length) {
+      const slot = state.lastSearchExpandedRows[rowIdx];
+      if (slot && (!meta.designator || slot.designator === meta.designator)) {
+        fid = slot.flightID;
+      }
+    }
+
+    if (fid) {
+      tr.setAttribute("data-avtra-search-fid", fid);
+      tr.setAttribute("data-avtra-row-sig", meta.sig);
+      if (meta.route) tr.setAttribute("data-avtra-search-route", meta.route);
+      if (meta.designator) tr.setAttribute("data-avtra-search-flt", meta.designator);
+    }
+
+    return { fid, meta };
+  }
+
+  function pumpSearchFinQueue() {
+    if (!origFetch || !isSearchRevenueEnabled()) return;
+    while (activeSearchFinCount < MAX_SEARCH_FIN_CONCURRENCY && searchFinQueue.length > 0) {
+      const item = searchFinQueue.shift();
+      if (!item) break;
+      const { fid, force } = item;
+      searchFinQueuedSet.delete(fid);
+
+      if (!force) {
+        const cached = financialCache.get(fid);
+        if (cached && Date.now() - cached.ts < SEARCH_FIN_TTL_MS) continue;
+        if (inFlightFinRequests.has(fid)) continue;
+      }
+
+      activeSearchFinCount++;
+      const url = buildFinancialUrl();
+      const bodyParams = new URLSearchParams();
+      bodyParams.set("flightID", fid);
+
+      const reqPromise = origFetch(url, {
+        method: "POST",
+        headers: {
+          accept: "application/json, text/javascript, */*; q=0.01",
+          "content-type": "application/x-www-form-urlencoded; charset=UTF-8",
+          "x-requested-with": "XMLHttpRequest",
+        },
+        credentials: "include",
+        body: bodyParams.toString(),
+      })
+        .then((res) => {
+          pushRecentRequest("search-rev", "POST", url, "FIN", res.status, { flightID: fid });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return res.json();
+        })
+        .then((json) => {
+          if (!json || json.success === false || !Array.isArray(json.result)) {
+            throw new Error((json && json.message) || "Ошибка ответа");
+          }
+          handleFinancialPayload(json, { flightID: fid });
+          return json.result;
+        })
+        .catch((err) => {
+          state.searchFinErrors.set(fid, (err && err.message) || "Ошибка");
+          scheduleRender(30);
+          return null;
+        })
+        .finally(() => {
+          if (inFlightFinRequests.get(fid) === reqPromise) {
+            inFlightFinRequests.delete(fid);
+          }
+          activeSearchFinCount = Math.max(0, activeSearchFinCount - 1);
+          pumpSearchFinQueue();
+        });
+
+      inFlightFinRequests.set(fid, reqPromise);
+    }
+  }
+
+  function enqueueSearchRevenueFetch(fid, force) {
+    if (!fid) return;
+    ensureCbuRateLoaded();
+    if (force) {
+      state.searchFinErrors.delete(fid);
+      financialCache.delete(fid);
+    } else {
+      const cached = financialCache.get(fid);
+      if (cached && Date.now() - cached.ts < SEARCH_FIN_TTL_MS) return;
+      if (state.searchFinErrors.has(fid)) return;
+      if (inFlightFinRequests.has(fid) || searchFinQueuedSet.has(fid)) return;
+    }
+    searchFinQueuedSet.add(fid);
+    searchFinQueue.push({ fid, force: !!force });
+    pumpSearchFinQueue();
+  }
+
+  function removeSearchRevenueColumn(table, gview) {
+    const scope = gview || table || document;
+    scope
+      .querySelectorAll(".avtra-search-rev-th, .avtra-search-rev-firsttd, .avtra-search-rev-td")
+      .forEach((el) => el.remove());
+    scope.querySelectorAll("[data-avtra-search-rev]").forEach((el) => {
+      el.removeAttribute("data-avtra-search-rev");
+    });
+  }
+
+  function formatSearchRevenueCellHtml(fid, routeKey) {
+    if (!fid) {
+      return '<span class="avtra-srev-loading" title="Ожидание ID рейса">—</span>';
+    }
+    const cached = financialCache.get(fid);
+    if (cached && Array.isArray(cached.rows)) {
+      const fin = buildFinancialModel(cached.rows, routeKey, null, state.cbuRate);
+      if (fin.totalUsdFloor !== null) {
+        if (fin.totalUsdFloor <= 0) {
+          return '<span class="avtra-srev-zero">$0</span>';
+        }
+        const usdStr = `$${fin.totalUsdFloor.toLocaleString("en-US")}`;
+        let subStr = "";
+        if (fin.seatsForAvg > 0 && fin.avgUsdFloor !== null) {
+          subStr = `${fin.seatsForAvg} бил. · ~$${fin.avgUsdFloor.toLocaleString("en-US")}`;
+        } else if (fin.otherRev > 0) {
+          subStr = "штрафы/сборы";
+        }
+        return `<div class="avtra-srev-wrap"><span class="avtra-srev-pill">≈ ${escapeHtml(
+          usdStr
+        )}</span>${subStr ? `<span class="avtra-srev-sub">${escapeHtml(subStr)}</span>` : ""}</div>`;
+      }
+      if (fin.totalRev > 0) {
+        const mUzs = `${(fin.totalRev / 1e6).toFixed(1)}M UZS`;
+        return `<div class="avtra-srev-wrap"><span class="avtra-srev-pill">${escapeHtml(
+          mUzs
+        )}</span></div>`;
+      }
+      return '<span class="avtra-srev-zero">$0</span>';
+    }
+
+    if (state.searchFinErrors.has(fid)) {
+      return '<span class="avtra-srev-err" title="Кликните, чтобы повторить запрос">↻ ошибка</span>';
+    }
+    return '<span class="avtra-srev-loading">···</span>';
+  }
+
+  function renderSearchRevenueColumn() {
+    const { table, gview, gbox } = findSearchFlightsGrid();
+    if (!table || !gview) return;
+
+    if (!isSearchRevenueEnabled()) {
+      removeSearchRevenueColumn(table, gview);
+      return;
+    }
+
+    if (gbox && !isElementVisible(gbox)) return;
+
+    const htable = gview.querySelector("table.ui-jqgrid-htable");
+    const labelRow = htable && htable.querySelector("thead tr.ui-jqgrid-labels");
+    if (!htable || !labelRow) return;
+
+    const dataRows = table.querySelectorAll("tbody tr.jqgrow");
+    if (dataRows.length === 0) return;
+
+    ensureTooltipMounted();
+    ensureCbuRateLoaded();
+
+    htable.setAttribute("data-avtra-search-rev", "1");
+    table.setAttribute("data-avtra-search-rev", "1");
+
+    // 1. Header <th> on label row (and any auxiliary header rows)
+    const headerRows = htable.querySelectorAll("thead tr");
+    headerRows.forEach((tr) => {
+      let th = tr.querySelector("th.avtra-search-rev-th");
+      if (!th) {
+        th = document.createElement("th");
+        th.setAttribute("role", "columnheader");
+        th.className = "ui-state-default ui-th-column ui-th-ltr avtra-search-rev-th";
+        th.style.width = `${SEARCH_REV_COL_WIDTH}px`;
+        if (tr === labelRow) {
+          th.id = `${table.id || SEARCH_GRID_ID}_avtraRevenue`;
+          th.title = "Выручка рейса в USD по курсу ЦБУ (клик по ячейке — обновить)";
+          th.innerHTML = '<div class="ui-jqgrid-sortable">Revenue ($)</div>';
+        }
+        tr.appendChild(th);
+      }
+    });
+
+    // 2. Hidden jqGrid column-width sizing cell in tr.jqgfirstrow
+    const firstRow = table.querySelector("tbody tr.jqgfirstrow");
+    if (firstRow) {
+      let firstTd = firstRow.querySelector("td.avtra-search-rev-firsttd");
+      if (!firstTd) {
+        firstTd = document.createElement("td");
+        firstTd.setAttribute("role", "gridcell");
+        firstTd.className = "avtra-search-rev-firsttd";
+        firstTd.style.height = "0px";
+        firstTd.style.width = `${SEARCH_REV_COL_WIDTH}px`;
+        firstRow.appendChild(firstTd);
+      }
+    }
+
+    // 3. Data cells for each flight row (appended at end so native colModel indices stay intact)
+    const colDesc = `${table.id || SEARCH_GRID_ID}_avtraRevenue`;
+    dataRows.forEach((tr, idx) => {
+      const { fid, meta } = resolveSearchRowFlightId(table, tr, idx);
+      let td = tr.querySelector("td.avtra-search-rev-td");
+      if (!td) {
+        td = document.createElement("td");
+        td.setAttribute("role", "gridcell");
+        td.setAttribute("aria-describedby", colDesc);
+        td.className = "avtra-search-rev-td";
+        // Stop click/dblclick from bubbling into jqGrid's colModel[cellIndex] handler
+        td.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+          const rowFid = td.getAttribute("data-avtra-fid");
+          if (rowFid) {
+            enqueueSearchRevenueFetch(rowFid, true);
+            scheduleRender(20);
+          }
+        });
+        td.addEventListener("dblclick", (ev) => {
+          ev.stopPropagation();
+        });
+        tr.appendChild(td);
+      } else if (tr.lastElementChild !== td) {
+        tr.appendChild(td);
+      }
+
+      if (fid) {
+        td.setAttribute("data-avtra-fid", fid);
+        if (meta.route) td.setAttribute("data-avtra-route", meta.route);
+        if (meta.designator) td.setAttribute("data-avtra-flt", meta.designator);
+        enqueueSearchRevenueFetch(fid, false);
+      } else {
+        td.removeAttribute("data-avtra-fid");
+      }
+
+      const nextHtml = formatSearchRevenueCellHtml(fid, meta.route);
+      if (td.getAttribute("data-avtra-rendered") !== nextHtml) {
+        td.innerHTML = nextHtml;
+        td.setAttribute("data-avtra-rendered", nextHtml);
+      }
+    });
+  }
+
+  /* ========================================================================
    * 7. RENDER LOOP, OBSERVERS & DIAGNOSTICS
    * ======================================================================== */
+
+  let lastGridVisible = false;
 
   function renderAll() {
     if (!document.body) return;
     syncRootClasses();
+    renderSearchRevenueColumn();
 
     const table = document.getElementById(GRID_ID);
+    const gbox = document.getElementById(GBOX_ID);
+    lastGridVisible = !!(table && gbox && isElementVisible(gbox));
+
     if (!table) {
       if (ui.dock) ui.dock.hidden = true;
-      if (ui.salesCard) ui.salesCard.hidden = true;
+      if (ui.analyticsRow) ui.analyticsRow.hidden = true;
+      if (ui.bottomSpacer) ui.bottomSpacer.hidden = true;
       if (ui.miniBtn) ui.miniBtn.hidden = true;
       hideTooltip();
+      restoreOriginalGridHeights();
       return;
     }
 
@@ -3246,7 +4427,7 @@
 
     renderInlineGridPrices(table, model);
     renderDockAndMatrix(table, model);
-    renderSalesGraphCard(table, model);
+    renderAnalyticsRow(table, model);
     recalcAdaptiveLayout();
   }
 
@@ -3260,8 +4441,15 @@
     const el = node.nodeType === 1 ? node : node.parentElement;
     if (!el) return false;
     return !!el.closest(
-      "#avtra-rbd-dock, #avtra-sales-card, #avtra-rbd-mini-btn, #avtra-rbd-tooltip"
+      "#avtra-rbd-dock, #avtra-analytics-row, #avtra-bottom-spacer, #avtra-rbd-mini-btn, #avtra-rbd-tooltip, .avtra-search-rev-th, .avtra-search-rev-td, .avtra-search-rev-firsttd"
     );
+  }
+
+  function isAllOwnNodes(nodeList) {
+    for (let i = 0; i < nodeList.length; i++) {
+      if (!isOwnElement(nodeList[i])) return false;
+    }
+    return true;
   }
 
   function initDom() {
@@ -3275,13 +4463,35 @@
     const mo = new MutationObserver((mutations) => {
       let relevant = false;
       for (let i = 0; i < mutations.length; i++) {
-        if (isOwnElement(mutations[i].target)) continue;
-        relevant = true;
-        break;
+        const m = mutations[i];
+        if (isOwnElement(m.target)) continue;
+        if (m.type === "childList") {
+          const totalDelta = m.addedNodes.length + m.removedNodes.length;
+          if (totalDelta > 0 && isAllOwnNodes(m.addedNodes) && isAllOwnNodes(m.removedNodes)) {
+            continue;
+          }
+          relevant = true;
+          break;
+        }
+        if (m.type === "attributes") {
+          // Detect show/hide transitions on View/Search containers (e.g. clicking Back or Search breadcrumb)
+          const gbox = document.getElementById(GBOX_ID);
+          const nowVisible = !!(gbox && isElementVisible(gbox));
+          if (nowVisible !== lastGridVisible) {
+            lastGridVisible = nowVisible;
+            relevant = true;
+            break;
+          }
+        }
       }
-      if (relevant) scheduleRender(110);
+      if (relevant) scheduleRender(80);
     });
-    mo.observe(document.body, { childList: true, subtree: true });
+    mo.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["style", "class"],
+    });
 
     if (typeof ResizeObserver !== "undefined") {
       resizeObserver = new ResizeObserver(() => {
@@ -3289,12 +4499,16 @@
       });
       resizeObserver.observe(document.documentElement);
     }
-    window.addEventListener("resize", () => {
-      recalcAdaptiveLayout();
-      if (isSalesGraphEnabled() && !state.settings.salesGraphCollapsed) {
-        scheduleRender(120);
-      }
-    }, { passive: true });
+    window.addEventListener(
+      "resize",
+      () => {
+        recalcAdaptiveLayout();
+        if (isSalesGraphEnabled() && !state.settings.salesGraphCollapsed) {
+          scheduleRender(120);
+        }
+      },
+      { passive: true }
+    );
 
     document.addEventListener(
       "change",
@@ -3312,9 +4526,10 @@
       (e) => {
         const t = e.target && e.target.nodeType === 1 ? e.target : null;
         if (!t || isOwnElement(t)) return;
-        if (t.closest(".ui-tabs-nav, .nav-tabs, li[role='tab'], .action, .ui-jqgrid-htable th")) {
+        if (t.closest("a, button, .ui-tabs-nav, .nav-tabs, li[role='tab'], .action, .ui-jqgrid-htable th")) {
           scheduleRender(60);
           setTimeout(recalcAdaptiveLayout, 220);
+          setTimeout(recalcAdaptiveLayout, 520);
         }
       },
       true
@@ -3340,7 +4555,43 @@
         }
       }
 
-      // 2. Hover on RBD price cell or Matrix row
+      // 2. Hover on Financial Card body
+      if (isInvFinancialEnabled() && !t.closest("button")) {
+        const finHit = t.closest("#avtra-fin-card .avtra-fin-body");
+        if (finHit) {
+          const html = buildFinancialTooltipHtml();
+          if (html) {
+            ui.tooltip.innerHTML = html;
+            ui.tooltip.hidden = false;
+            positionTooltip(e.clientX, e.clientY);
+            return;
+          }
+        }
+      }
+
+      // 2B. Hover on Search flights Revenue ($) cell
+      if (isSearchRevenueEnabled()) {
+        const searchRevCell = t.closest("td.avtra-search-rev-td[data-avtra-fid]");
+        if (searchRevCell) {
+          const rowFid = searchRevCell.getAttribute("data-avtra-fid");
+          const rowRoute = searchRevCell.getAttribute("data-avtra-route") || "";
+          const rowFlt = searchRevCell.getAttribute("data-avtra-flt") || "";
+          const cached = rowFid ? financialCache.get(rowFid) : null;
+          if (cached && Array.isArray(cached.rows)) {
+            const finModel = buildFinancialModel(cached.rows, rowRoute, null, state.cbuRate);
+            const title = [rowFlt, rowRoute].filter(Boolean).join(" · ") || `Flight #${rowFid}`;
+            const html = buildFinancialTooltipHtml(finModel, `${title} — Financial Summary`);
+            if (html) {
+              ui.tooltip.innerHTML = html;
+              ui.tooltip.hidden = false;
+              positionTooltip(e.clientX, e.clientY);
+              return;
+            }
+          }
+        }
+      }
+
+      // 3. Hover on RBD price cell or Matrix row
       if (isRbdPricesEnabled()) {
         const carrier = t.closest(
           "#tblrbdAllocations td[data-avtra-rbd], #avtra-rbd-dock tbody tr[data-avtra-rbd]"
@@ -3389,9 +4640,13 @@
         bridgeReady: state.bridgeReady,
         modules: {
           enableInventoryLayout: isLayoutEnabled(),
+          enableSearchRevenue: isSearchRevenueEnabled(),
           enableRbdPrices: isRbdPricesEnabled(),
           enableSalesGraph: isSalesGraphEnabled(),
+          enableInvFinancial: isInvFinancialEnabled(),
         },
+        searchFlightsTracked: state.searchFlightsById.size,
+        financialCachedFlights: financialCache.size,
         gridFound: !!table,
         gridVisible: !!(gbox && isElementVisible(gbox)),
         bdivHeightPx: bdiv ? Math.round(bdiv.getBoundingClientRect().height) : null,
@@ -3409,12 +4664,13 @@
           ? Array.from(model.rbdMap.values()).filter((x) => x.inInventory).length
           : 0,
         totalFaresLoaded: model ? model.rawFaresCount : 0,
-        salesGraphTuples: state.salesTuples ? state.salesTuples.length : 0,
         salesGraphSoldTotal: state.lastSalesModel ? state.lastSalesModel.totalSold : 0,
-        salesGraphWindow: `${state.salesStartStr} - ${state.salesEndStr}`,
+        financialUsdTotal: state.lastFinModel ? state.lastFinModel.totalUsdFloor : null,
+        financialAvgTicketUsd: state.lastFinModel ? state.lastFinModel.avgUsdFloor : null,
         cbuRate: state.cbuRate,
         lastFareError: state.lastFareError,
         lastSalesError: state.lastSalesError,
+        lastFinError: state.lastFinError,
         recentRequests: state.recentRequests,
       };
     },
@@ -3424,15 +4680,19 @@
         href: s.href,
         bridgeReady: s.bridgeReady,
         layoutModule: s.modules.enableInventoryLayout,
+        searchRevenueModule: s.modules.enableSearchRevenue,
         rbdPricesModule: s.modules.enableRbdPrices,
         salesGraphModule: s.modules.enableSalesGraph,
-        gridVisible: s.gridVisible,
+        financialModule: s.modules.enableInvFinancial,
+        searchFlightsTracked: s.searchFlightsTracked,
+        financialCachedFlights: s.financialCachedFlights,
         bdivHeightPx: s.bdivHeightPx,
-        detectedPriceColumn: `${s.detectedPriceColumn} (${s.detectedPriceColumnReason})`,
         flightID: s.flightID,
         flightDesignator: s.flightDesignator,
         totalFaresLoaded: s.totalFaresLoaded,
-        salesGraphSold: `${s.salesGraphSoldTotal} (${s.salesGraphWindow})`,
+        salesGraphSold: s.salesGraphSoldTotal,
+        financialUsd: s.financialUsdTotal,
+        avgTicketUsd: s.financialAvgTicketUsd,
         cbuRate: s.cbuRate ? `${s.cbuRate.rate} (${s.cbuRate.date})` : "null",
       });
       if (s.recentRequests.length > 0) console.table(s.recentRequests);
@@ -3445,6 +4705,10 @@
     refreshSales() {
       tryRecoverStateFromPage();
       return ensureSalesGraphLoaded(state.flightId, true);
+    },
+    refreshFinancial() {
+      tryRecoverStateFromPage();
+      return ensureFinancialLoaded(state.flightId, true);
     },
   };
 

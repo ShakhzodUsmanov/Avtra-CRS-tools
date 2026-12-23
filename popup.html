@@ -8,7 +8,7 @@
 <body>
   <header class="hdr">
     <div class="hdr-title">Avtra CRS Tools</div>
-    <span class="hdr-ver">v2.1</span>
+    <span class="hdr-ver">v2.3</span>
   </header>
 
   <section class="card">
@@ -28,8 +28,8 @@
     <label class="toggle-row">
       <input type="checkbox" id="chkRevenueUsd" checked>
       <span class="toggle-text">
-        <strong>Financial: UZS → USD (Total)</strong>
-        <small>Конвертация выручки по курсу ЦБУ</small>
+        <strong>Network Financial: UZS → USD (Total)</strong>
+        <small>Подпись в USD в таблице By Revenue Type</small>
       </span>
     </label>
 
@@ -37,7 +37,15 @@
       <input type="checkbox" id="chkInvLayout" checked>
       <span class="toggle-text">
         <strong>Inventory: Адаптивная высота таблиц</strong>
-        <small>Растягивание таблицы RBD на свободный экран</small>
+        <small>Растягивание таблицы RBD без наложения на кнопки</small>
+      </span>
+    </label>
+
+    <label class="toggle-row">
+      <input type="checkbox" id="chkSearchRevenue" checked>
+      <span class="toggle-text">
+        <strong>Inventory Search: Колонка Revenue ($)</strong>
+        <small>Выручка в USD напротив каждого рейса в списке Search</small>
       </span>
     </label>
 
@@ -52,8 +60,16 @@
     <label class="toggle-row">
       <input type="checkbox" id="chkSalesGraph" checked>
       <span class="toggle-text">
-        <strong>Inventory: График продаж (из Network)</strong>
+        <strong>Inventory: График продаж (2/3 экрана)</strong>
         <small>Rate of Seat Sale открытого рейса по датам бронирования</small>
+      </span>
+    </label>
+
+    <label class="toggle-row">
+      <input type="checkbox" id="chkInvFinancial" checked>
+      <span class="toggle-text">
+        <strong>Inventory: Блок Financial (1/3 экрана)</strong>
+        <small>Выручка UZS/USD, Load Factor % и средняя цена билета</small>
       </span>
     </label>
   </section>

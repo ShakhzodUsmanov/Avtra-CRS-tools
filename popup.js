@@ -7,8 +7,10 @@
   const btnRefreshRate = document.getElementById("btnRefreshRate");
   const chkRevenueUsd = document.getElementById("chkRevenueUsd");
   const chkInvLayout = document.getElementById("chkInvLayout");
+  const chkSearchRevenue = document.getElementById("chkSearchRevenue");
   const chkRbdPrices = document.getElementById("chkRbdPrices");
   const chkSalesGraph = document.getElementById("chkSalesGraph");
+  const chkInvFinancial = document.getElementById("chkInvFinancial");
   const inpDefOw = document.getElementById("inpDefOw");
   const inpDefRt = document.getElementById("inpDefRt");
   const btnSaveDefaults = document.getElementById("btnSaveDefaults");
@@ -127,8 +129,10 @@
 
     chkRevenueUsd.checked = cfg.enableRevenueUsd !== false;
     chkInvLayout.checked = resolveLayoutEnabled(cfg);
+    chkSearchRevenue.checked = cfg.enableSearchRevenue !== false;
     chkRbdPrices.checked = resolveRbdPricesEnabled(cfg);
     chkSalesGraph.checked = cfg.enableSalesGraph !== false;
+    chkInvFinancial.checked = cfg.enableInvFinancial !== false;
 
     inpDefOw.value = Number(cfg.defaultTaxes && cfg.defaultTaxes.ow) || 0;
     inpDefRt.value = Number(cfg.defaultTaxes && cfg.defaultTaxes.rt) || 0;
@@ -158,6 +162,14 @@
     showToast("Адаптивная высота обновлена");
   });
 
+  chkSearchRevenue.addEventListener("change", async () => {
+    await updateSettings((cfg) => {
+      cfg.enableSearchRevenue = chkSearchRevenue.checked;
+      return cfg;
+    });
+    showToast("Колонка Revenue ($) обновлена");
+  });
+
   chkRbdPrices.addEventListener("change", async () => {
     await updateSettings((cfg) => {
       cfg.enableRbdPrices = chkRbdPrices.checked;
@@ -173,6 +185,14 @@
       return cfg;
     });
     showToast("График продаж обновлён");
+  });
+
+  chkInvFinancial.addEventListener("change", async () => {
+    await updateSettings((cfg) => {
+      cfg.enableInvFinancial = chkInvFinancial.checked;
+      return cfg;
+    });
+    showToast("Блок Financial обновлён");
   });
 
   btnSaveDefaults.addEventListener("click", async () => {
