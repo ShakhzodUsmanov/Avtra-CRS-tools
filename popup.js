@@ -7,6 +7,7 @@
   const btnRefreshRate = document.getElementById("btnRefreshRate");
   const chkRevenueUsd = document.getElementById("chkRevenueUsd");
   const chkInvLayout = document.getElementById("chkInvLayout");
+  const profileBtns = Array.from(document.querySelectorAll("[data-profile]"));
   const chkSearchRevenue = document.getElementById("chkSearchRevenue");
   const chkRbdPrices = document.getElementById("chkRbdPrices");
   const chkSalesGraph = document.getElementById("chkSalesGraph");
@@ -122,6 +123,13 @@
     return true;
   }
 
+  function renderProfile(profile) {
+    const val = profile === "pc" || profile === "laptop" ? profile : "auto";
+    profileBtns.forEach((btn) => {
+      btn.classList.toggle("is-active", btn.getAttribute("data-profile") === val);
+    });
+  }
+
   async function init() {
     const stored = await chrome.storage.local.get([SETTINGS_KEY, RATE_KEY]);
     const cfg = stored[SETTINGS_KEY] || {};
@@ -129,6 +137,7 @@
 
     chkRevenueUsd.checked = cfg.enableRevenueUsd !== false;
     chkInvLayout.checked = resolveLayoutEnabled(cfg);
+    renderProfile(cfg.layoutProfile || "auto");
     chkSearchRevenue.checked = cfg.enableSearchRevenue !== false;
     chkRbdPrices.checked = resolveRbdPricesEnabled(cfg);
     chkSalesGraph.checked = cfg.enableSalesGraph !== false;
@@ -160,6 +169,20 @@
       return cfg;
     });
     showToast("Adaptive height updated");
+  });
+
+  profileBtns.forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const profile = btn.getAttribute("data-profile") || "auto";
+      renderProfile(profile);
+      await updateSettings((cfg) => {
+        cfg.layoutProfile = profile;
+        return cfg;
+      });
+      const label =
+        profile === "pc" ? 'PC 27"' : profile === "laptop" ? 'Laptop 15.6"' : "Auto";
+      showToast(`Screen profile: ${label}`);
+    });
   });
 
   chkSearchRevenue.addEventListener("change", async () => {

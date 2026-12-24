@@ -22,6 +22,7 @@
     // 6 independent top-level module switches
     enableRevenueUsd: true,
     enableInventoryLayout: true,
+    layoutProfile: "auto", // "auto" | "pc" | "laptop"
     enableSearchRevenue: true,
     enableRbdPrices: true,
     enableSalesGraph: true,
@@ -992,19 +993,20 @@
 
       totalRev += safeRev;
 
+      let isBookedSeatRow = false;
       if (revType === "CONFIRMED" || revType === "TICKETED") {
         confirmedRev += safeRev;
         occupiedSeats += seats;
         infants += inf;
+        isBookedSeatRow = true;
       } else if (/TIME|HOLD|LIMIT/i.test(revType)) {
         timeLimitRev += safeRev;
         occupiedSeats += seats;
         infants += inf;
+        isBookedSeatRow = true;
       } else {
-        // CANCELLED penalty fees / OPEN_BLOCKS / OTHER
+        // CANCELLED / OPEN_BLOCKS / RELEASED_BLOCKS / OTHER: include any fee revenue, NEVER count as sold pax
         otherRev += safeRev;
-        occupiedSeats += seats;
-        infants += inf;
       }
 
       if (!byChannelMap.has(ch)) {
@@ -1012,8 +1014,10 @@
       }
       const chObj = byChannelMap.get(ch);
       chObj.rev += safeRev;
-      chObj.seats += seats;
-      chObj.infants += inf;
+      if (isBookedSeatRow) {
+        chObj.seats += seats;
+        chObj.infants += inf;
+      }
     });
 
     const rate = cbuRateObj && cbuRateObj.rate > 0 ? Number(cbuRateObj.rate) : null;
@@ -1358,6 +1362,13 @@
       typeof incoming.enableRbdWidget === "boolean"
     ) {
       merged.enableRbdPrices = incoming.enableRbdWidget;
+    }
+    if (
+      incoming.layoutProfile !== "pc" &&
+      incoming.layoutProfile !== "laptop" &&
+      incoming.layoutProfile !== "auto"
+    ) {
+      merged.layoutProfile = "auto";
     }
     if (typeof incoming.enableSearchRevenue !== "boolean") {
       merged.enableSearchRevenue = true;
@@ -2216,6 +2227,19 @@
         btnContainer: null,
       };
     }
+    const labelMatches = (b) => {
+      const label = (b.textContent || b.value || "").replace(/\s+/g, " ").trim().toLowerCase();
+      return (
+        label === "save" ||
+        label === "edit" ||
+        label === "reset" ||
+        label === "back" ||
+        label === "show history" ||
+        label === "nesting" ||
+        label === "ancillary allocation"
+      );
+    };
+
     const btns = Array.from(
       document.querySelectorAll("button, input[type='button'], a.action")
     ).filter((b) => {
@@ -2227,15 +2251,7 @@
         return false;
       }
       if (!isElementVisible(b)) return false;
-      const label = (b.textContent || b.value || "").replace(/\s+/g, " ").trim().toLowerCase();
-      return (
-        label === "save" ||
-        label === "edit" ||
-        label === "reset" ||
-        label === "back" ||
-        label === "show history" ||
-        label === "nesting"
-      );
+      return labelMatches(b);
     });
 
     if (btns.length === 0) {
@@ -2246,7 +2262,21 @@
         fixedTop: null,
         hasAbsoluteAnc: false,
         btnContainer: null,
+        commonBtnBar: null,
       };
+    }
+
+    // Lowest common ancestor containing all bottom action buttons (but NOT #gbox_tblrbdAllocations)
+    let commonBtnBar = null;
+    if (btns.length >= 2) {
+      let cand = btns[0].parentElement;
+      while (cand && cand !== document.body && !cand.contains(gbox)) {
+        if (btns.every((b) => cand.contains(b))) {
+          commonBtnBar = cand;
+          break;
+        }
+        cand = cand.parentElement;
+      }
     }
 
     let maxBottom = 0;
@@ -2269,7 +2299,7 @@
       }
 
       let anc = b;
-      while (anc && anc !== document.body) {
+      while (anc && anc !== document.body && !anc.contains(gbox)) {
         const pos = window.getComputedStyle(anc).position;
         if (pos === "fixed") {
           const ar = anc.getBoundingClientRect();
@@ -2295,6 +2325,7 @@
       fixedTop,
       hasAbsoluteAnc,
       btnContainer,
+      commonBtnBar: commonBtnBar || btnContainer,
     };
   }
 
@@ -2329,6 +2360,9 @@
     document.querySelectorAll(".avtra-upper-bdiv-compact").forEach((el) => {
       el.classList.remove("avtra-upper-bdiv-compact");
     });
+    document.querySelectorAll(".avtra-laptop-btnbar").forEach((el) => {
+      el.classList.remove("avtra-laptop-btnbar");
+    });
     document.querySelectorAll("[data-avtra-orig-h]").forEach((el) => {
       const orig = el.getAttribute("data-avtra-orig-h");
       if (orig) el.style.height = orig;
@@ -2339,13 +2373,13 @@
   }
 
   // Reserves exact vertical space below our cards so absolute/negative-margin buttons never overlap
-  function syncBottomSpacer(gbox, btnMetrics) {
+  function syncBottomSpacer(gbox, btnMetrics, laptopFlowBarActive) {
     if (!ui.bottomSpacer) return;
     const anyWidgetVisible =
       !!(ui.analyticsRow && !ui.analyticsRow.hidden) ||
       !!(ui.dock && !ui.dock.hidden);
     const gridVisible = !!(gbox && isElementVisible(gbox));
-    if (!gridVisible || !anyWidgetVisible) {
+    if (!gridVisible || !anyWidgetVisible || laptopFlowBarActive) {
       ui.bottomSpacer.hidden = true;
       return;
     }
@@ -2376,9 +2410,12 @@
   }
 
   function isCompactLaptopViewport() {
+    const profile = state.settings.layoutProfile || "auto";
+    if (profile === "laptop") return true;
+    if (profile === "pc") return false;
     const vw = window.innerWidth || document.documentElement.clientWidth || 1366;
     const vh = getEffectiveViewportHeight();
-    return vw <= 1420 || vh <= 760;
+    return vw <= 1560 || vh <= 780;
   }
 
   function isUpperSegmentOrLegGrid(bdiv, gbox) {
@@ -2416,12 +2453,22 @@
       }
 
       const btnMetrics = findActionButtonsMetrics(gbox);
-      if (btnMetrics.btnContainer) {
+      const compact = isCompactLaptopViewport();
+      const active = isLayoutEnabled() && rbdBdiv;
+
+      // In Laptop 15.6" mode, un-pin bottom action bar into normal flex-wrap flow so buttons NEVER overlap
+      const laptopBarTarget = active && compact ? btnMetrics.commonBtnBar : null;
+      document.querySelectorAll(".avtra-laptop-btnbar").forEach((el) => {
+        if (el !== laptopBarTarget) el.classList.remove("avtra-laptop-btnbar");
+      });
+      if (laptopBarTarget) {
+        laptopBarTarget.classList.add("avtra-laptop-btnbar");
+      } else if (btnMetrics.btnContainer) {
         btnMetrics.btnContainer.style.setProperty("clear", "both", "important");
       }
-      syncBottomSpacer(gbox, btnMetrics);
 
-      const active = isLayoutEnabled() && rbdBdiv;
+      syncBottomSpacer(gbox, btnMetrics, !!laptopBarTarget);
+
       if (!active) {
         restoreOriginalGridHeights();
         return;
@@ -2478,20 +2525,20 @@
       if (ui.analyticsRow && !ui.analyticsRow.hidden) {
         belowWidgetsH += ui.analyticsRow.getBoundingClientRect().height + 8;
       }
-      const footerReserveH =
-        btnMetrics.fixedTop !== null
+      const footerReserveH = laptopBarTarget
+        ? Math.max(46, laptopBarTarget.getBoundingClientRect().height + 10)
+        : btnMetrics.fixedTop !== null
           ? Math.max(46, viewportH - btnMetrics.fixedTop + 12)
           : Math.max(46, btnMetrics.barHeight + 8);
 
-      const compact = isCompactLaptopViewport();
       const hasExpandedSubPanel =
         (isRbdPricesEnabled() && state.settings.matrixOpen && !state.settings.dockCollapsed) ||
         (isSalesGraphEnabled() && !state.settings.salesGraphCollapsed) ||
         (isInvFinancialEnabled() && !state.settings.finCardCollapsed);
       const minGridH = compact
         ? hasExpandedSubPanel
-          ? 150
-          : 190
+          ? 165
+          : 210
         : hasExpandedSubPanel
           ? 180
           : 240;
@@ -2523,8 +2570,12 @@
 
   function syncRootClasses() {
     const root = document.documentElement;
+    const layoutOn = isLayoutEnabled();
+    const laptop = isCompactLaptopViewport();
     root.classList.toggle("avtra-rbd-prices-on", isRbdPricesEnabled());
-    root.classList.toggle("avtra-inv-layout-on", isLayoutEnabled());
+    root.classList.toggle("avtra-inv-layout-on", layoutOn);
+    root.classList.toggle("avtra-mode-laptop", layoutOn && laptop);
+    root.classList.toggle("avtra-mode-pc", layoutOn && !laptop);
     root.classList.toggle("avtra-search-rev-on", isSearchRevenueEnabled());
   }
 
@@ -3169,7 +3220,7 @@
     const measuredW = Math.round(ui.salesChartWrap.getBoundingClientRect().width);
     const wrapW = Math.max(340, measuredW || 720);
     const compactChart = isCompactLaptopViewport();
-    const svgH = compactChart ? 108 : 146;
+    const svgH = compactChart ? 104 : 146;
     const padL = 38;
     const padR = 10;
     const padT = 7;
@@ -4689,6 +4740,7 @@
       () => {
         clearTimeout(resizeTimer);
         resizeTimer = setTimeout(() => {
+          syncRootClasses();
           recalcAdaptiveLayout();
           if (isSalesGraphEnabled() && !state.settings.salesGraphCollapsed) {
             scheduleRender(80);
@@ -4872,6 +4924,8 @@
         href: s.href,
         bridgeReady: s.bridgeReady,
         layoutModule: s.modules.enableInventoryLayout,
+        layoutProfile: state.settings.layoutProfile || "auto",
+        activeScreenMode: isCompactLaptopViewport() ? "laptop" : "pc",
         searchRevenueModule: s.modules.enableSearchRevenue,
         rbdPricesModule: s.modules.enableRbdPrices,
         salesGraphModule: s.modules.enableSalesGraph,

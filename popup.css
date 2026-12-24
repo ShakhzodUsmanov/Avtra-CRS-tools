@@ -115,6 +115,53 @@ body {
   color: #627d98;
 }
 
+.profile-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0 6px 22px;
+  border-bottom: 1px solid #f0f4f8;
+}
+
+.profile-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #334e68;
+}
+
+.seg-ctrl {
+  display: inline-flex;
+  border: 1px solid #b8cce0;
+  border-radius: 4px;
+  overflow: hidden;
+  background: #ffffff;
+}
+
+.seg-btn {
+  border: none;
+  border-right: 1px solid #d9e2ec;
+  background: #ffffff;
+  color: #334e68;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+.seg-btn:last-child {
+  border-right: none;
+}
+
+.seg-btn:hover {
+  background: #eef5fc;
+}
+
+.seg-btn.is-active {
+  background: #1f66ad;
+  color: #ffffff;
+}
+
 .tax-defaults {
   display: flex;
   align-items: center;

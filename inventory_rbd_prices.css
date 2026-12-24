@@ -156,48 +156,122 @@ html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
   }
 }
 
-/* Compact laptop screens (13"–15.6" at 125%–150% DPI scaling) */
-@media (max-width: 1420px), (max-height: 760px) {
-  html.avtra-inv-layout-on .avtra-upper-bdiv-compact {
-    max-height: 88px !important;
-  }
-  .avtra-dock-bar,
-  .avtra-sales-hdr,
-  .avtra-fin-hdr {
-    padding: 3px 6px !important;
-    gap: 3px 5px !important;
-    min-height: 27px !important;
-  }
-  .avtra-sales-chart-wrap,
-  .avtra-sales-svg {
-    height: 108px !important;
-  }
-  .avtra-fin-body {
-    padding: 5px 7px !important;
-    gap: 5px !important;
-  }
-  .avtra-fin-grid {
-    gap: 5px !important;
-  }
-  .avtra-fin-tile {
-    padding: 4px 6px !important;
-  }
-  .avtra-fin-main {
-    font-size: 14px !important;
-  }
-  .avtra-fin-lbl {
-    font-size: 9.5px !important;
-  }
-  .avtra-fin-sub,
-  .avtra-mix-meta {
-    font-size: 9.5px !important;
+/* Laptop 15.6" profile (active via Auto on <=1560x780 or explicit Laptop toggle) */
+html.avtra-mode-laptop .avtra-upper-bdiv-compact {
+  max-height: 82px !important;
+}
+
+html.avtra-mode-laptop .avtra-dock-bar,
+html.avtra-mode-laptop .avtra-sales-hdr,
+html.avtra-mode-laptop .avtra-fin-hdr {
+  padding: 3px 6px !important;
+  gap: 3px 5px !important;
+  min-height: 26px !important;
+}
+
+html.avtra-mode-laptop .avtra-sales-chart-wrap,
+html.avtra-mode-laptop .avtra-sales-svg {
+  height: 104px !important;
+}
+
+html.avtra-mode-laptop #avtra-fin-card {
+  min-width: 235px !important;
+}
+
+html.avtra-mode-laptop .avtra-fin-body {
+  padding: 5px 7px !important;
+  gap: 4px !important;
+}
+
+html.avtra-mode-laptop .avtra-fin-grid {
+  gap: 4px !important;
+}
+
+html.avtra-mode-laptop .avtra-fin-tile {
+  padding: 4px 6px !important;
+}
+
+html.avtra-mode-laptop .avtra-fin-main {
+  font-size: 13.5px !important;
+}
+
+html.avtra-mode-laptop .avtra-fin-lbl {
+  font-size: 9px !important;
+}
+
+html.avtra-mode-laptop .avtra-fin-sub,
+html.avtra-mode-laptop .avtra-mix-meta {
+  font-size: 9.5px !important;
+}
+
+@media (max-width: 1400px) {
+  html.avtra-mode-laptop .avtra-sales-dates {
+    display: none !important;
   }
 }
 
-@media (max-width: 1280px) {
-  .avtra-sales-dates {
-    display: none !important;
-  }
+/* Un-pin Avtra's bottom action buttons into clean flex-wrap flow on 15.6" laptops so buttons NEVER overlap */
+html.avtra-mode-laptop .avtra-laptop-btnbar {
+  position: static !important;
+  top: auto !important;
+  bottom: auto !important;
+  left: auto !important;
+  right: auto !important;
+  clear: both !important;
+  float: none !important;
+  width: 100% !important;
+  height: auto !important;
+  min-height: 0 !important;
+  margin: 8px 0 0 0 !important;
+  padding: 6px 0 12px 0 !important;
+  overflow: visible !important;
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 6px 10px !important;
+  box-sizing: border-box !important;
+}
+
+html.avtra-mode-laptop .avtra-laptop-btnbar > * {
+  position: static !important;
+  top: auto !important;
+  bottom: auto !important;
+  left: auto !important;
+  right: auto !important;
+  float: none !important;
+  width: auto !important;
+  height: auto !important;
+  margin: 0 !important;
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  gap: 5px !important;
+}
+
+html.avtra-mode-laptop .avtra-laptop-btnbar ul.btn-group {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  gap: 5px !important;
+  float: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+html.avtra-mode-laptop .avtra-laptop-btnbar ul.btn-group li {
+  float: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+html.avtra-mode-laptop .avtra-laptop-btnbar .action,
+html.avtra-mode-laptop .avtra-laptop-btnbar button,
+html.avtra-mode-laptop .avtra-laptop-btnbar input[type="button"] {
+  position: static !important;
+  float: none !important;
+  margin: 0 !important;
+  white-space: nowrap !important;
 }
 
 #avtra-rbd-dock[hidden],
