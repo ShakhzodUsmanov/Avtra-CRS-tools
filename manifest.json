@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Avtra CRS Tools",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "author": "Shakhzod",
   "description": "CRS Admin tools for Centrum Air by Shakhzod: Financial Total UZS→USD, Inventory RBD Prices & Matrix, Adaptive Layout, and Sales Graph.",
   "permissions": ["storage", "alarms"],

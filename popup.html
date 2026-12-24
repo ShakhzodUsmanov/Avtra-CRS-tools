@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="UTF-8">
   <title>Avtra CRS Tools</title>
@@ -8,75 +8,75 @@
 <body>
   <header class="hdr">
     <div class="hdr-title">Avtra CRS Tools</div>
-    <span class="hdr-ver">v2.3</span>
+    <span class="hdr-ver">v2.4</span>
   </header>
 
   <section class="card">
     <div class="card-head">
-      <span class="card-label">Курс ЦБ Узбекистана (USD)</span>
-      <button id="btnRefreshRate" class="btn-link" type="button">Обновить</button>
+      <span class="card-label">CBU Official Rate (USD)</span>
+      <button id="btnRefreshRate" class="btn-link" type="button">Refresh</button>
     </div>
     <div class="rate-row">
       <span id="rateValue" class="rate-val">—</span>
-      <span id="rateMeta" class="rate-meta">Загрузка…</span>
+      <span id="rateMeta" class="rate-meta">Loading…</span>
     </div>
   </section>
 
   <section class="card">
-    <div class="card-label">Модули (включаются по отдельности)</div>
+    <div class="card-label">Modules (Toggle Independently)</div>
 
     <label class="toggle-row">
       <input type="checkbox" id="chkRevenueUsd" checked>
       <span class="toggle-text">
         <strong>Network Financial: UZS → USD (Total)</strong>
-        <small>Подпись в USD в таблице By Revenue Type</small>
+        <small>USD &amp; avg ticket badge on By Revenue Type Total row</small>
       </span>
     </label>
 
     <label class="toggle-row">
       <input type="checkbox" id="chkInvLayout" checked>
       <span class="toggle-text">
-        <strong>Inventory: Адаптивная высота таблиц</strong>
-        <small>Растягивание таблицы RBD без наложения на кнопки</small>
+        <strong>Inventory: Adaptive Table Height</strong>
+        <small>Stretch RBD grid cleanly without overlapping action buttons</small>
       </span>
     </label>
 
     <label class="toggle-row">
       <input type="checkbox" id="chkSearchRevenue" checked>
       <span class="toggle-text">
-        <strong>Inventory Search: Колонка Revenue ($)</strong>
-        <small>Выручка в USD напротив каждого рейса в списке Search</small>
+        <strong>Inventory Search: Revenue ($) Column</strong>
+        <small>Flight revenue in USD &amp; avg ticket in the Search list</small>
       </span>
     </label>
 
     <label class="toggle-row">
       <input type="checkbox" id="chkRbdPrices" checked>
       <span class="toggle-text">
-        <strong>Inventory: Цены RBD, таксы и матрица</strong>
-        <small>Итоговые тарифы напротив классов и TSV-экспорт</small>
+        <strong>Inventory: RBD Prices, Taxes &amp; Matrix</strong>
+        <small>Final fares next to booking classes and Excel TSV export</small>
       </span>
     </label>
 
     <label class="toggle-row">
       <input type="checkbox" id="chkSalesGraph" checked>
       <span class="toggle-text">
-        <strong>Inventory: График продаж (2/3 экрана)</strong>
-        <small>Rate of Seat Sale открытого рейса по датам бронирования</small>
+        <strong>Inventory: Sales Graph (2/3 Width)</strong>
+        <small>Rate of Seat Sale booking curve for the open flight</small>
       </span>
     </label>
 
     <label class="toggle-row">
       <input type="checkbox" id="chkInvFinancial" checked>
       <span class="toggle-text">
-        <strong>Inventory: Блок Financial (1/3 экрана)</strong>
-        <small>Выручка UZS/USD, Load Factor % и средняя цена билета</small>
+        <strong>Inventory: Financial Card (1/3 Width)</strong>
+        <small>Total revenue in UZS/USD, Load Factor % &amp; avg ticket</small>
       </span>
     </label>
   </section>
 
   <section class="card">
     <div class="card-head">
-      <span class="card-label">Таксы по умолчанию ($ USD)</span>
+      <span class="card-label">Default Taxes ($ USD)</span>
     </div>
     <div class="tax-defaults">
       <label>
@@ -87,17 +87,17 @@
         <span>RT +$</span>
         <input type="number" id="inpDefRt" min="0" step="0.5" value="0">
       </label>
-      <button id="btnSaveDefaults" class="btn-primary" type="button">Сохранить</button>
+      <button id="btnSaveDefaults" class="btn-primary" type="button">Save</button>
     </div>
   </section>
 
   <section class="card">
     <div class="card-head">
-      <span class="card-label">Сохранённые таксы по маршрутам</span>
-      <button id="btnClearRoutes" class="btn-danger-link" type="button">Сбросить все</button>
+      <span class="card-label">Saved Route Taxes</span>
+      <button id="btnClearRoutes" class="btn-danger-link" type="button">Reset All</button>
     </div>
     <div id="routesList" class="routes-list">
-      <div class="empty-note">Пока нет сохранённых маршрутов</div>
+      <div class="empty-note">No saved routes yet</div>
     </div>
   </section>
 

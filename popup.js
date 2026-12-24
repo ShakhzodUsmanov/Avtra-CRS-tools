@@ -31,15 +31,15 @@
 
   function renderRate(rateInfo) {
     if (!rateInfo || !rateInfo.rate) {
-      elRateValue.textContent = "Нет данных";
-      elRateMeta.textContent = "Проверьте доступ к cbu.uz";
+      elRateValue.textContent = "No data";
+      elRateMeta.textContent = "Check access to cbu.uz";
       return;
     }
     elRateValue.textContent = `${Number(rateInfo.rate).toLocaleString("en-US", {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     })} UZS`;
-    elRateMeta.textContent = `ЦБУ на ${rateInfo.date || "—"}`;
+    elRateMeta.textContent = `CBU as of ${rateInfo.date || "—"}`;
   }
 
   function renderRoutes(routeTaxes) {
@@ -53,7 +53,7 @@
     if (entries.length === 0) {
       const empty = document.createElement("div");
       empty.className = "empty-note";
-      empty.textContent = "Пока нет сохранённых маршрутов";
+      empty.textContent = "No saved routes yet";
       elRoutesList.appendChild(empty);
       return;
     }
@@ -75,7 +75,7 @@
       const del = document.createElement("button");
       del.className = "route-del";
       del.type = "button";
-      del.title = `Удалить таксы для ${route}`;
+      del.title = `Remove taxes for ${route}`;
       del.textContent = "×";
       del.addEventListener("click", () => removeRoute(route));
 
@@ -107,7 +107,7 @@
       return cfg;
     });
     renderRoutes(next.routeTaxes);
-    showToast(`Маршрут ${route} сброшен`);
+    showToast(`Route ${route} reset`);
   }
 
   function resolveLayoutEnabled(cfg) {
@@ -150,7 +150,7 @@
       cfg.enableRevenueUsd = chkRevenueUsd.checked;
       return cfg;
     });
-    showToast("Модуль UZS → USD обновлён");
+    showToast("UZS → USD module updated");
   });
 
   chkInvLayout.addEventListener("change", async () => {
@@ -159,7 +159,7 @@
       cfg.fullscreenMode = chkInvLayout.checked;
       return cfg;
     });
-    showToast("Адаптивная высота обновлена");
+    showToast("Adaptive height updated");
   });
 
   chkSearchRevenue.addEventListener("change", async () => {
@@ -167,7 +167,7 @@
       cfg.enableSearchRevenue = chkSearchRevenue.checked;
       return cfg;
     });
-    showToast("Колонка Revenue ($) обновлена");
+    showToast("Revenue ($) column updated");
   });
 
   chkRbdPrices.addEventListener("change", async () => {
@@ -176,7 +176,7 @@
       cfg.enableRbdWidget = chkRbdPrices.checked;
       return cfg;
     });
-    showToast("Модуль цен RBD обновлён");
+    showToast("RBD Prices module updated");
   });
 
   chkSalesGraph.addEventListener("change", async () => {
@@ -184,7 +184,7 @@
       cfg.enableSalesGraph = chkSalesGraph.checked;
       return cfg;
     });
-    showToast("График продаж обновлён");
+    showToast("Sales Graph updated");
   });
 
   chkInvFinancial.addEventListener("change", async () => {
@@ -192,7 +192,7 @@
       cfg.enableInvFinancial = chkInvFinancial.checked;
       return cfg;
     });
-    showToast("Блок Financial обновлён");
+    showToast("Financial card updated");
   });
 
   btnSaveDefaults.addEventListener("click", async () => {
@@ -204,7 +204,7 @@
       cfg.defaultTaxes = { ow, rt };
       return cfg;
     });
-    showToast("Таксы по умолчанию сохранены");
+    showToast("Default taxes saved");
   });
 
   btnClearRoutes.addEventListener("click", async () => {
@@ -213,19 +213,19 @@
       return cfg;
     });
     renderRoutes(next.routeTaxes);
-    showToast("Все маршрутные таксы сброшены");
+    showToast("All route taxes cleared");
   });
 
   btnRefreshRate.addEventListener("click", () => {
     btnRefreshRate.disabled = true;
-    elRateMeta.textContent = "Обновление…";
+    elRateMeta.textContent = "Refreshing…";
     chrome.runtime.sendMessage({ type: "REFRESH_USD_RATE" }, (resp) => {
       btnRefreshRate.disabled = false;
       if (!chrome.runtime.lastError && resp && resp.ok) {
         renderRate(resp.rateInfo);
-        showToast(resp.refreshed ? "Курс ЦБУ обновлён" : "Показан кэшированный курс");
+        showToast(resp.refreshed ? "CBU rate updated" : "Showing cached rate");
       } else {
-        elRateMeta.textContent = "Ошибка запроса к ЦБУ";
+        elRateMeta.textContent = "Failed to fetch CBU rate";
       }
     });
   });

@@ -8,7 +8,7 @@
   const GBOX_ID = "gbox_tblrbdAllocations";
   const GVIEW_ID = "gview_tblrbdAllocations";
 
-  const SEARCH_GRID_ID = "tblLegAllocations";
+  const LEG_VIEW_GRID_ID = "tblLegAllocations"; // Segment View / Leg View inside Detail View (NOT Search!)
   const SEARCH_REV_COL_WIDTH = 104;
   const SEARCH_FIN_TTL_MS = 300000;
   const MAX_SEARCH_FIN_CONCURRENCY = 3;
@@ -129,9 +129,9 @@
   let bridgeReqSeq = 0;
 
   let renderTimer = null;
+  let resizeTimer = null;
   let layoutRaf = 0;
   let domInitialized = false;
-  let resizeObserver = null;
 
   const ui = {
     dock: null,
@@ -551,7 +551,7 @@
       .catch((err) => {
         if (state.flightId === fid) {
           state.loadingFares = false;
-          state.lastFareError = err && err.message ? err.message : "Ошибка загрузки тарифов";
+          state.lastFareError = err && err.message ? err.message : "Failed to load fares";
           scheduleRender(20);
         }
         return null;
@@ -708,7 +708,7 @@
       })
       .then((json) => {
         if (!json || json.success === false || !Array.isArray(json.result)) {
-          throw new Error((json && json.message) || "Пустой ответ loadGraph");
+          throw new Error((json && json.message) || "Empty loadGraph response");
         }
         handleSalesGraphPayload(json, payload);
         return json.result;
@@ -716,7 +716,7 @@
       .catch((err) => {
         if (state.flightId === fid) {
           state.loadingSales = false;
-          state.lastSalesError = err && err.message ? err.message : "Ошибка загрузки графика";
+          state.lastSalesError = err && err.message ? err.message : "Failed to load sales graph";
           scheduleRender(20);
         }
         return null;
@@ -813,7 +813,7 @@
     if (groupBy === "cumulative") {
       series = [
         {
-          key: "Накоп.",
+          key: "Cumul.",
           color: SERIES_COLORS[0],
           values: days.map((d) => d.cumulative),
         },
@@ -938,7 +938,7 @@
       })
       .then((json) => {
         if (!json || json.success === false || !Array.isArray(json.result)) {
-          throw new Error((json && json.message) || "Пустой ответ FLAFinancialSummary");
+          throw new Error((json && json.message) || "Empty FLAFinancialSummary response");
         }
         handleFinancialPayload(json, { flightID: fid });
         return json.result;
@@ -946,7 +946,7 @@
       .catch((err) => {
         if (state.flightId === fid) {
           state.loadingFin = false;
-          state.lastFinError = err && err.message ? err.message : "Ошибка Financial";
+          state.lastFinError = err && err.message ? err.message : "Failed to load Financial";
           scheduleRender(20);
         }
         return null;
@@ -965,14 +965,9 @@
    * Aggregates FLAFinancialSummary/loadGraph records using the exact Math.floor
    * convention as content.js for Total USD and Average Ticket Price.
    */
-  function buildFinancialModel(rows, routeKey, rbdModel, cbuRateObj) {
-    const list = Array.isArray(rows) ? rows : [];
-    const upperRoute = String(routeKey || "").toUpperCase();
-
-    const segMatched =
-      upperRoute && list.some((r) => String(r.segmentCode || "").toUpperCase() === upperRoute)
-        ? list.filter((r) => String(r.segmentCode || "").toUpperCase() === upperRoute)
-        : list;
+  function buildFinancialModel(rows, _routeKey, rbdModel, cbuRateObj) {
+    // Sum ALL records returned for this flightID (never drop empty/transit/Other segmentCode rows)
+    const segMatched = Array.isArray(rows) ? rows : [];
 
     let totalRev = 0;
     let confirmedRev = 0;
@@ -1554,7 +1549,7 @@
     if (!raw || typeof raw !== "string") return "";
     const parts = raw.trim().split(":");
     if (parts.length !== 5) return raw.trim();
-    const units = ["г", "мес", "д", "ч", "м"];
+    const units = ["y", "mo", "d", "h", "m"];
     const out = [];
     for (let i = 0; i < 5; i++) {
       const val = parts[i].trim();
@@ -1617,7 +1612,7 @@
     const depM = /Dep\s*:\s*(\d{2}\/\d{2}\/\d{4}\s+\d{2}:\d{2})/i.exec(bodyText);
     if (depM) meta.depDateStr = depM[1];
     const dtdM = /Days\s+To\s+Departure\s*:\s*(-?\d+)/i.exec(bodyText);
-    if (dtdM) meta.dtdText = `DTD ${dtdM[1]}д`;
+    if (dtdM) meta.dtdText = `DTD ${dtdM[1]}d`;
     const fltM = /\b([A-Z0-9]{2}\d{2,4})\b/.exec(bodyText.slice(0, 600));
     if (fltM) meta.flightDesignator = fltM[1];
 
@@ -1700,8 +1695,8 @@
   function formatUzs(uzsVal, compact = false) {
     if (uzsVal === null || !isFinite(uzsVal)) return "";
     if (compact) {
-      if (uzsVal >= 1000000) return `${(uzsVal / 1000000).toFixed(2)}M сум`;
-      if (uzsVal >= 1000) return `${Math.round(uzsVal / 1000).toLocaleString("en-US")}k сум`;
+      if (uzsVal >= 1000000) return `${(uzsVal / 1000000).toFixed(2)}M UZS`;
+      if (uzsVal >= 1000) return `${Math.round(uzsVal / 1000).toLocaleString("en-US")}k UZS`;
     }
     return `${Math.round(uzsVal).toLocaleString("en-US")} UZS`;
   }
@@ -2362,13 +2357,33 @@
     ui.bottomSpacer.style.setProperty("height", `${spacerPx}px`, "important");
   }
 
-  function isUpperSegmentOrLegGrid(bdiv, gbox) {
-    // Explicitly exclude the Search flights table (#tblLegAllocations / #IAL_DivLegAllocations)
-    if (bdiv.closest("#gbox_tblLegAllocations, #gview_tblLegAllocations, #IAL_DivLegAllocations")) {
-      return false;
+  function isPopupOrOverlayNode(node) {
+    const el = node && (node.nodeType === 1 ? node : node.parentElement);
+    if (!el) return false;
+    return !!el.closest(
+      ".ui-dialog, .ui-widget-overlay, .modal, .qtip, #ui-datepicker-div, .select2-drop, #loadingWrapper, #multiselectPopupOverlay"
+    );
+  }
+
+  function isAnyModalOrPopupOpen() {
+    const overlays = document.querySelectorAll(
+      ".ui-dialog, .modal, #ui-datepicker-div, .select2-drop-active"
+    );
+    for (let i = 0; i < overlays.length; i++) {
+      if (isElementVisible(overlays[i])) return true;
     }
+    return false;
+  }
+
+  function isCompactLaptopViewport() {
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1366;
+    const vh = getEffectiveViewportHeight();
+    return vw <= 1420 || vh <= 760;
+  }
+
+  function isUpperSegmentOrLegGrid(bdiv, gbox) {
     const tbl = bdiv.querySelector("table.ui-jqgrid-btable");
-    if (!tbl || tbl.id === SEARCH_GRID_ID) return false;
+    if (!tbl || tbl.id === GRID_ID) return false;
     const gview = bdiv.closest(".ui-jqgrid-view");
     if (gview) {
       const hdrText = (gview.querySelector(".ui-jqgrid-hdiv")?.textContent || "").toLowerCase();
@@ -2376,6 +2391,7 @@
         return false;
       }
     }
+    if (tbl.id === LEG_VIEW_GRID_ID) return true;
     const inTabs = !!bdiv.closest(".ui-tabs, .ui-tabs-panel");
     const rowCount = tbl.querySelectorAll("tr.jqgrow").length;
     return inTabs && rowCount <= 8 && bdiv.getBoundingClientRect().top < gbox.getBoundingClientRect().top;
@@ -2384,6 +2400,9 @@
   function recalcAdaptiveLayout() {
     cancelAnimationFrame(layoutRaf);
     layoutRaf = requestAnimationFrame(() => {
+      // Do not touch grid heights while an Avtra modal/dialog/datepicker is open (prevents background twitching)
+      if (isAnyModalOrPopupOpen()) return;
+
       const table = document.getElementById(GRID_ID);
       const gview = document.getElementById(GVIEW_ID);
       const gbox = document.getElementById(GBOX_ID);
@@ -2408,7 +2427,7 @@
         return;
       }
 
-      // 1. Compact ONLY upper small Segment View / Leg View jqGrid tables (never Search table)
+      // 1. Compact ONLY upper small Segment View / Leg View jqGrid tables inside View
       document.querySelectorAll(".ui-jqgrid-bdiv").forEach((bdiv) => {
         if (bdiv === rbdBdiv) return;
         if (bdiv.closest(".ui-dialog, .modal")) return;
@@ -2426,18 +2445,7 @@
       // 2. Relax fixed heights on intermediate tab/grid wrappers inside View (stop before outer page root)
       let anc = gbox.parentElement;
       for (let depth = 0; depth < 5 && anc && anc !== document.body; depth++) {
-        if (anc.id === "I_invAllocation" || anc.querySelector("#gbox_tblLegAllocations")) break;
-        // Do not climb into a wrapper that holds hidden sibling views (e.g. Search grid container)
-        const gridsInAnc = anc.querySelectorAll(".ui-jqgrid");
-        let hasHiddenMainGrid = false;
-        for (let gi = 0; gi < gridsInAnc.length; gi++) {
-          if (gridsInAnc[gi] !== gbox && !isElementVisible(gridsInAnc[gi])) {
-            hasHiddenMainGrid = true;
-            break;
-          }
-        }
-        if (hasHiddenMainGrid) break;
-
+        if (anc.id === "I_invAllocation") break;
         const cs = window.getComputedStyle(anc);
         if (anc.style.height && anc.style.height.endsWith("px")) {
           if (!anc.hasAttribute("data-avtra-orig-h")) {
@@ -2458,42 +2466,42 @@
         rbdBdiv.setAttribute("data-avtra-orig-h", rbdBdiv.style.height || "");
       }
 
-      // 3. Single-equation viewport fit: never uses moving absolute button top as ceiling!
+      // 3. Top-down idempotent height calculation (independent of rbdBdiv's own height — zero oscillation!)
       const viewportH = getEffectiveViewportHeight();
       const scrollY = window.scrollY || window.pageYOffset || 0;
+      const rbdDocTop = rbdBdiv.getBoundingClientRect().top + scrollY;
 
-      let anchorDocBottom;
-      let goalDocBottom;
-
-      if (btnMetrics.fixedTop !== null) {
-        // Viewport-fixed footer bar
-        anchorDocBottom = getLowestInsertedWidgetBottom(gbox) + scrollY;
-        goalDocBottom = Math.min(viewportH - 12, btnMetrics.fixedTop + scrollY - 12);
-      } else {
-        // Normal flow or container-relative absolute buttons (covered by #avtra-bottom-spacer)
-        const spacerBottom =
-          ui.bottomSpacer && !ui.bottomSpacer.hidden
-            ? ui.bottomSpacer.getBoundingClientRect().bottom + scrollY
-            : 0;
-        const btnBottom = btnMetrics.lowestBtn
-          ? btnMetrics.lowestBtn.getBoundingClientRect().bottom + scrollY
-          : getLowestInsertedWidgetBottom(gbox) + scrollY + btnMetrics.barHeight;
-        anchorDocBottom = Math.max(btnBottom, spacerBottom);
-        goalDocBottom = viewportH - 14;
+      let belowWidgetsH = 0;
+      if (ui.dock && !ui.dock.hidden) {
+        belowWidgetsH += ui.dock.getBoundingClientRect().height + 10;
       }
+      if (ui.analyticsRow && !ui.analyticsRow.hidden) {
+        belowWidgetsH += ui.analyticsRow.getBoundingClientRect().height + 8;
+      }
+      const footerReserveH =
+        btnMetrics.fixedTop !== null
+          ? Math.max(46, viewportH - btnMetrics.fixedTop + 12)
+          : Math.max(46, btnMetrics.barHeight + 8);
 
+      const compact = isCompactLaptopViewport();
       const hasExpandedSubPanel =
         (isRbdPricesEnabled() && state.settings.matrixOpen && !state.settings.dockCollapsed) ||
         (isSalesGraphEnabled() && !state.settings.salesGraphCollapsed) ||
         (isInvFinancialEnabled() && !state.settings.finCardCollapsed);
-      const minGridH = hasExpandedSubPanel ? 180 : 240;
+      const minGridH = compact
+        ? hasExpandedSubPanel
+          ? 150
+          : 190
+        : hasExpandedSubPanel
+          ? 180
+          : 240;
 
+      const availableH = viewportH - rbdDocTop - belowWidgetsH - footerReserveH - 8;
+      const targetH = Math.max(minGridH, Math.floor(availableH));
       const currentH = rbdBdiv.getBoundingClientRect().height;
-      const delta = goalDocBottom - anchorDocBottom;
-      const targetH = Math.max(minGridH, Math.floor(currentH + delta));
 
-      // 3px deadzone prevents any ResizeObserver feedback loop
-      if (Math.abs(targetH - currentH) > 3) {
+      // 6px deadzone prevents sub-pixel / scrollbar jitter
+      if (Math.abs(targetH - currentH) > 6) {
         rbdBdiv.style.setProperty("height", `${targetH}px`, "important");
         rbdBdiv.style.setProperty("max-height", "none", "important");
       }
@@ -2540,9 +2548,9 @@
       depDate.getDate()
     ).getTime();
     const diffDays = Math.round((depStart - todayStart) / 86400000);
-    if (diffDays < 0) return `DTD ${diffDays}д`;
-    if (diffDays === 0) return "Сегодня (0д)";
-    return `DTD ${diffDays}д`;
+    if (diffDays < 0) return `DTD ${diffDays}d`;
+    if (diffDays === 0) return "Today (0d)";
+    return `DTD ${diffDays}d`;
   }
 
   function ensureUiMounted() {
@@ -2554,7 +2562,7 @@
       btn.id = "avtra-rbd-mini-btn";
       btn.type = "button";
       btn.hidden = true;
-      btn.title = "Развернуть панель цен RBD";
+      btn.title = "Expand RBD Prices bar";
       btn.addEventListener("click", () => {
         state.settings.dockCollapsed = false;
         persistSettingsPatch({ fields: { dockCollapsed: false } });
@@ -2594,65 +2602,65 @@
 
     dock.innerHTML = `
       <div class="avtra-dock-bar">
-        <div class="avtra-flight-badge" data-role="flight-badge">Рейс —</div>
-        <div class="avtra-status-pill is-muted" data-role="min-open-pill">Загрузка…</div>
+        <div class="avtra-flight-badge" data-role="flight-badge">Flight —</div>
+        <div class="avtra-status-pill is-muted" data-role="min-open-pill">Loading…</div>
 
-        <select class="avtra-ctrl-select" data-role="seg-select" title="Сегмент маршрута" hidden></select>
+        <select class="avtra-ctrl-select" data-role="seg-select" title="Flight segment" hidden></select>
 
-        <div class="avtra-seg-group" role="group" aria-label="Тип перелёта">
+        <div class="avtra-seg-group" role="group" aria-label="Trip type">
           <button type="button" class="avtra-seg-btn" data-owrt="OW">One Way</button>
           <button type="button" class="avtra-seg-btn" data-owrt="RT">Return</button>
           <button type="button" class="avtra-seg-btn" data-owrt="BOTH">OW + RT</button>
         </div>
 
-        <select class="avtra-ctrl-select" data-role="brand-select" title="Фильтр тарифного бренда">
-          <option value="ALL">Все (B/O/C)</option>
+        <select class="avtra-ctrl-select" data-role="brand-select" title="Fare brand filter">
+          <option value="ALL">All (B/O/C)</option>
           <option value="base">Base</option>
           <option value="optimal">Optimal</option>
           <option value="comfort">Comfort</option>
-          <option value="other">Прочие</option>
+          <option value="other">Other</option>
         </select>
 
-        <div class="avtra-tax-group" data-role="tax-box" title="Таксы и сборы для текущего маршрута (сохраняются автоматически)">
-          <span data-role="tax-route-lbl">+$ Таксы</span>
+        <div class="avtra-tax-group" data-role="tax-box" title="Taxes &amp; surcharges for current route (saved automatically)">
+          <span data-role="tax-route-lbl">+$ Taxes</span>
           <span>OW</span>
           <input type="number" class="avtra-tax-input" data-role="tax-ow" min="0" step="0.5" value="0">
           <span>RT</span>
           <input type="number" class="avtra-tax-input" data-role="tax-rt" min="0" step="0.5" value="0">
         </div>
 
-        <label class="avtra-chk" title="Скрывать агентские (agentPermitted=Y) и нулевые (0$) тарифы">
+        <label class="avtra-chk" title="Hide agent-only (agentPermitted=Y) and zero ($0) fares">
           <input type="checkbox" data-role="chk-no-agent">
-          <span>Без агент./0$</span>
+          <span>No agent/0$</span>
         </label>
-        <label class="avtra-chk" title="Фильтровать по датам продажи (salesStart/End) и вылета (travelStart/End)">
+        <label class="avtra-chk" title="Filter by sales dates (salesStart/End) and travel dates (travelStart/End)">
           <input type="checkbox" data-role="chk-valid-dates">
-          <span>Только актуальные</span>
+          <span>Active dates</span>
         </label>
-        <label class="avtra-chk" title="Показывать эквивалент в UZS по официальному курсу ЦБУ">
+        <label class="avtra-chk" title="Show UZS equivalent using official CBU rate">
           <input type="checkbox" data-role="chk-show-uzs">
-          <span>Показывать UZS</span>
+          <span>Show UZS</span>
         </label>
-        <label class="avtra-chk" title="Модуль адаптивной высоты таблиц">
+        <label class="avtra-chk" title="Adaptive table height mode">
           <input type="checkbox" data-role="chk-fullscreen">
-          <span>На весь экран</span>
+          <span>Full height</span>
         </label>
 
         <div class="avtra-dock-actions">
-          <button type="button" class="avtra-btn" data-role="btn-refresh" title="Перезапросить /faredetail и курс ЦБУ">Обновить цены</button>
-          <button type="button" class="avtra-btn" data-role="btn-copy-tsv" title="Скопировать таблицу цен в формате TSV для вставки в Excel">Копировать TSV</button>
-          <button type="button" class="avtra-btn avtra-btn-primary" data-role="btn-matrix">Матрица цен ▾</button>
-          <button type="button" class="avtra-btn avtra-btn-icon" data-role="btn-collapse" title="Свернуть панель в мини-кнопку">—</button>
+          <button type="button" class="avtra-btn" data-role="btn-refresh" title="Reload /faredetail and CBU rate">Refresh Fares</button>
+          <button type="button" class="avtra-btn" data-role="btn-copy-tsv" title="Copy fare matrix as TSV for Excel">Copy TSV</button>
+          <button type="button" class="avtra-btn avtra-btn-primary" data-role="btn-matrix">Price Matrix ▾</button>
+          <button type="button" class="avtra-btn avtra-btn-icon" data-role="btn-collapse" title="Minimize bar to floating pill">—</button>
         </div>
       </div>
 
       <div class="avtra-matrix-panel" data-role="matrix-panel" hidden>
         <div class="avtra-matrix-toolbar">
           <div class="avtra-matrix-toolbar-left">
-            <input type="text" class="avtra-search-input" data-role="matrix-search" placeholder="Поиск RBD (напр. V, PR, PK)...">
+            <input type="text" class="avtra-search-input" data-role="matrix-search" placeholder="Search RBD (e.g. V, PR, PK)...">
             <label class="avtra-chk">
               <input type="checkbox" data-role="chk-matrix-open">
-              <span>Только открытые (OPN)</span>
+              <span>Open only (OPN)</span>
             </label>
           </div>
           <div class="avtra-matrix-meta" data-role="matrix-meta"></div>
@@ -2710,33 +2718,33 @@
         <span class="avtra-sales-title" data-role="sales-title">Rate of Seat Sale</span>
         <div class="avtra-sales-kpis" data-role="sales-kpis"></div>
 
-        <select class="avtra-ctrl-select" data-role="sales-group" title="Разбивка графика продаж">
+        <select class="avtra-ctrl-select" data-role="sales-group" title="Group sales by">
           <option value="cabin">By Cabin</option>
-          <option value="channel">По каналам</option>
-          <option value="cumulative">Накопит.</option>
+          <option value="channel">By Channel</option>
+          <option value="cumulative">Cumulative</option>
         </select>
 
-        <select class="avtra-ctrl-select" data-role="sales-status" title="Фильтр статусов бронирования">
+        <select class="avtra-ctrl-select" data-role="sales-status" title="Booking status filter">
           <option value="ACTIVE">Conf + TL</option>
           <option value="CONFIRMED">Confirmed</option>
-          <option value="ALL">Все</option>
+          <option value="ALL">All</option>
         </select>
 
-        <div class="avtra-seg-group" role="group" aria-label="Период продаж">
-          <button type="button" class="avtra-seg-btn" data-srange="14">14д</button>
-          <button type="button" class="avtra-seg-btn" data-srange="30">30д</button>
-          <button type="button" class="avtra-seg-btn" data-srange="60">60д</button>
-          <button type="button" class="avtra-seg-btn" data-srange="90">90д</button>
+        <div class="avtra-seg-group" role="group" aria-label="Sales date window">
+          <button type="button" class="avtra-seg-btn" data-srange="14">14d</button>
+          <button type="button" class="avtra-seg-btn" data-srange="30">30d</button>
+          <button type="button" class="avtra-seg-btn" data-srange="60">60d</button>
+          <button type="button" class="avtra-seg-btn" data-srange="90">90d</button>
         </div>
 
         <div class="avtra-sales-dates">
-          <input type="date" class="avtra-date-input" data-role="sales-from" title="Дата начала (From)">
+          <input type="date" class="avtra-date-input" data-role="sales-from" title="From date">
           <span>–</span>
-          <input type="date" class="avtra-date-input" data-role="sales-to" title="Дата окончания (To)">
+          <input type="date" class="avtra-date-input" data-role="sales-to" title="To date">
         </div>
 
         <div class="avtra-dock-actions">
-          <button type="button" class="avtra-btn" data-role="sales-refresh" title="Обновить график продаж">↻</button>
+          <button type="button" class="avtra-btn" data-role="sales-refresh" title="Refresh sales graph">↻</button>
           <button type="button" class="avtra-btn" data-role="sales-collapse">▴</button>
         </div>
       </div>
@@ -2757,7 +2765,7 @@
         <span class="avtra-fin-title" data-role="fin-title">Financial</span>
         <span class="avtra-fin-rate-note" data-role="fin-rate-note"></span>
         <div class="avtra-dock-actions">
-          <button type="button" class="avtra-btn" data-role="fin-refresh" title="Обновить финансовую сводку рейса">↻</button>
+          <button type="button" class="avtra-btn" data-role="fin-refresh" title="Refresh flight financial summary">↻</button>
           <button type="button" class="avtra-btn" data-role="fin-collapse">▴</button>
         </div>
       </div>
@@ -2885,13 +2893,13 @@
       ui.chkFullscreen.checked = isLayoutEnabled();
       ui.chkMatrixOnlyOpen.checked = !!cfg.onlyOpenInMatrix;
       ui.matrixPanel.hidden = !cfg.matrixOpen;
-      ui.btnToggleMatrix.textContent = cfg.matrixOpen ? "Матрица цен ▴" : "Матрица цен ▾";
+      ui.btnToggleMatrix.textContent = cfg.matrixOpen ? "Price Matrix ▴" : "Price Matrix ▾";
 
       const routeKey = getActiveRouteKey(state.lastModel && state.lastModel.domMeta);
       const taxes = getTaxesForRoute(routeKey);
       if (document.activeElement !== ui.taxOwInput) ui.taxOwInput.value = taxes.ow;
       if (document.activeElement !== ui.taxRtInput) ui.taxRtInput.value = taxes.rt;
-      ui.taxRouteLabel.textContent = routeKey ? `+$ Таксы (${routeKey})` : "+$ Таксы";
+      ui.taxRouteLabel.textContent = routeKey ? `+$ Taxes (${routeKey})` : "+$ Taxes";
     }
 
     if (ui.salesCard) {
@@ -3103,27 +3111,27 @@
       : "Rate of Seat Sale";
 
     if (!state.flightId) {
-      ui.salesKpis.innerHTML = '<span class="avtra-kpi-chip">Нажмите ↻ у рейса</span>';
+      ui.salesKpis.innerHTML = '<span class="avtra-kpi-chip">Click flight ↻</span>';
       if (!state.settings.salesGraphCollapsed) {
         ui.salesChartWrap.innerHTML =
-          '<div class="avtra-sales-empty">Ожидание ID открытого рейса…</div>';
+          '<div class="avtra-sales-empty">Waiting for open flight ID…</div>';
         ui.salesLegend.innerHTML = "";
       }
       return;
     }
 
     if (state.loadingSales && !state.salesTuples) {
-      ui.salesKpis.innerHTML = '<span class="avtra-kpi-chip">Загрузка…</span>';
+      ui.salesKpis.innerHTML = '<span class="avtra-kpi-chip">Loading…</span>';
       if (!state.settings.salesGraphCollapsed) {
         ui.salesChartWrap.innerHTML =
-          '<div class="avtra-sales-empty">Загрузка графика продаж…</div>';
+          '<div class="avtra-sales-empty">Loading sales graph…</div>';
         ui.salesLegend.innerHTML = "";
       }
       return;
     }
 
     if (state.lastSalesError && !state.salesTuples) {
-      ui.salesKpis.innerHTML = `<span class="avtra-kpi-chip">Ошибка</span>`;
+      ui.salesKpis.innerHTML = `<span class="avtra-kpi-chip">Error</span>`;
       if (!state.settings.salesGraphCollapsed) {
         ui.salesChartWrap.innerHTML = `<div class="avtra-sales-empty">${escapeHtml(
           state.lastSalesError
@@ -3152,19 +3160,20 @@
       : "0";
     ui.salesKpis.innerHTML = `
       <span class="avtra-kpi-chip">Σ ${salesModel.totalSold}</span>
-      <span class="avtra-kpi-chip">Пик ${escapeHtml(peakLabel)}</span>
-      <span class="avtra-kpi-chip">Посл. ${salesModel.lastDaySold}</span>
+      <span class="avtra-kpi-chip">Peak ${escapeHtml(peakLabel)}</span>
+      <span class="avtra-kpi-chip">Last ${salesModel.lastDaySold}</span>
     `;
 
     if (state.settings.salesGraphCollapsed) return;
 
     const measuredW = Math.round(ui.salesChartWrap.getBoundingClientRect().width);
-    const wrapW = Math.max(440, measuredW || 820);
-    const svgH = 146;
-    const padL = 44;
-    const padR = 12;
-    const padT = 8;
-    const padB = 34;
+    const wrapW = Math.max(340, measuredW || 720);
+    const compactChart = isCompactLaptopViewport();
+    const svgH = compactChart ? 108 : 146;
+    const padL = 38;
+    const padR = 10;
+    const padT = 7;
+    const padB = compactChart ? 28 : 34;
     const plotW = wrapW - padL - padR;
     const plotH = svgH - padT - padB;
 
@@ -3268,19 +3277,19 @@
     ui.finTitle.textContent = route ? `Financial (${route})` : "Financial";
     ui.finRateNote.textContent =
       state.cbuRate && state.cbuRate.rate
-        ? `ЦБУ: ${Math.round(state.cbuRate.rate).toLocaleString("en-US")}`
+        ? `CBU: ${Math.round(state.cbuRate.rate).toLocaleString("en-US")}`
         : "";
 
     if (!state.flightId) {
       if (!state.settings.finCardCollapsed) {
-        ui.finBody.innerHTML = '<div class="avtra-sales-empty">Нажмите ↻ у рейса…</div>';
+        ui.finBody.innerHTML = '<div class="avtra-sales-empty">Click flight ↻…</div>';
       }
       return;
     }
 
     if (state.loadingFin && !state.finRows) {
       if (!state.settings.finCardCollapsed) {
-        ui.finBody.innerHTML = '<div class="avtra-sales-empty">Загрузка Financial…</div>';
+        ui.finBody.innerHTML = '<div class="avtra-sales-empty">Loading Financial…</div>';
       }
       return;
     }
@@ -3320,7 +3329,7 @@
       fin.currency === "UZS"
         ? `${Math.round(fin.totalRev).toLocaleString("en-US")} UZS`
         : fin.rate
-          ? `Курс ЦБУ ${fin.rate.toLocaleString("en-US")}`
+          ? `CBU Rate ${fin.rate.toLocaleString("en-US")}`
           : "";
 
     const avgMain =
@@ -3332,18 +3341,18 @@
     const infNote = fin.infants > 0 ? ` (+${fin.infants} inf)` : "";
     const avgSub =
       fin.seatsForAvg > 0
-        ? `${fin.seatsForAvg} бил.${infNote}${
+        ? `${fin.seatsForAvg} pax${infNote}${
             fin.currency === "UZS" && fin.avgRawFloor
               ? ` · ${(fin.avgRawFloor / 1000000).toFixed(2)}M`
               : ""
           }`
-        : "Нет проданных мест";
+        : "No sold seats";
 
     const lfVal = fin.lfPct !== null ? Math.min(100, Math.max(0, fin.lfPct)) : 0;
     const lfTier = lfVal >= 68 ? "high" : lfVal >= 40 ? "med" : "low";
     const lfText = fin.lfPct !== null ? `${fin.lfPct.toFixed(1)}%` : "—";
     const lfSeatsText =
-      fin.capacity > 0 ? `${fin.seatsForLf}/${fin.capacity}` : `${fin.seatsForLf} мест`;
+      fin.capacity > 0 ? `${fin.seatsForLf}/${fin.capacity}` : `${fin.seatsForLf} seats`;
     const freeSeats =
       fin.capacity > 0 ? Math.max(0, fin.capacity - fin.seatsForLf) : null;
 
@@ -3371,7 +3380,7 @@
 
     const otherUsd =
       fin.otherRev > 0 && fin.rate && fin.currency === "UZS"
-        ? `Штрафы: ≈$${Math.floor(fin.otherRev / fin.rate).toLocaleString("en-US")}`
+        ? `Fees: ≈$${Math.floor(fin.otherRev / fin.rate).toLocaleString("en-US")}`
         : "";
 
     ui.finBody.innerHTML = `
@@ -3383,7 +3392,7 @@
         </div>
 
         <div class="avtra-fin-tile">
-          <div class="avtra-fin-lbl">Средний билет</div>
+          <div class="avtra-fin-lbl">Avg Ticket</div>
           <div class="avtra-fin-main">${escapeHtml(avgMain)}</div>
           <div class="avtra-fin-sub">${escapeHtml(avgSub)}</div>
         </div>
@@ -3398,7 +3407,7 @@
             <div class="avtra-lf-fill avtra-lf-${lfTier}" style="width:${lfVal.toFixed(1)}%"></div>
           </div>
           <div class="avtra-fin-sub">${
-            freeSeats !== null ? `Свободно: ${freeSeats} мест` : ""
+            freeSeats !== null ? `Open: ${freeSeats} seats` : ""
           }</div>
         </div>
       </div>
@@ -3406,7 +3415,7 @@
       <div class="avtra-fin-mix">
         <div class="avtra-mix-bar">${mixSegmentsHtml}</div>
         <div class="avtra-mix-meta">
-          <div class="avtra-mix-channels">${mixLabelsHtml || "Нет данных по каналам"}</div>
+          <div class="avtra-mix-channels">${mixLabelsHtml || "No channel data"}</div>
           ${otherUsd ? `<span>${escapeHtml(otherUsd)}</span>` : ""}
         </div>
       </div>
@@ -3427,16 +3436,16 @@
                 `<tr><td>${escapeHtml(ch)}</td><td style="text-align:right"><strong>${cnt}</strong></td></tr>`
             )
             .join("")
-        : '<tr><td colspan="2">Продаж за этот день нет</td></tr>';
+        : '<tr><td colspan="2">No sales on this day</td></tr>';
 
     return `
       <div class="avtra-tip-hdr">
-        <span>Дата продажи: ${escapeHtml(slot.fullLabel)}</span>
-        <span class="avtra-tip-sub">За день: ${slot.total} · Накоп.: ${slot.cumulative}</span>
+        <span>Booking Date: ${escapeHtml(slot.fullLabel)}</span>
+        <span class="avtra-tip-sub">Daily: ${slot.total} · Cumul.: ${slot.cumulative}</span>
       </div>
       <table class="avtra-tip-table">
         <thead>
-          <tr><th>Канал</th><th style="text-align:right">Мест</th></tr>
+          <tr><th>Channel</th><th style="text-align:right">Seats</th></tr>
         </thead>
         <tbody>${chRows}</tbody>
       </table>
@@ -3446,7 +3455,7 @@
   function buildFinancialTooltipHtml(finModel, customTitle) {
     const fin = finModel || state.lastFinModel;
     if (!fin || fin.totalRev <= 0) return "";
-    const titleLabel = customTitle || "Financial Summary — По каналам и типам";
+    const titleLabel = customTitle || "Financial Summary — By Channel & Type";
 
     const fmtUsd = (rawRev) => {
       if (fin.currency === "USD") return `$${Math.floor(rawRev).toLocaleString("en-US")}`;
@@ -3485,12 +3494,12 @@
       <table class="avtra-tip-table">
         <thead>
           <tr>
-            <th>Канал</th>
-            <th style="text-align:right">Места</th>
-            <th style="text-align:right">Выручка</th>
+            <th>Channel</th>
+            <th style="text-align:right">Seats</th>
+            <th style="text-align:right">Revenue</th>
             <th style="text-align:right">USD</th>
-            <th style="text-align:right">Avg/бил</th>
-            <th style="text-align:right">Доля</th>
+            <th style="text-align:right">Avg/pax</th>
+            <th style="text-align:right">Share</th>
           </tr>
         </thead>
         <tbody>${chRows}</tbody>
@@ -3498,9 +3507,9 @@
       <div class="avtra-tip-note">
         Ticketed: ${escapeHtml(fmtUsd(fin.confirmedRev))} · Time Limit: ${escapeHtml(
           fmtUsd(fin.timeLimitRev)
-        )} · Other/Штрафы: ${escapeHtml(fmtUsd(fin.otherRev))}${
+        )} · Other/Fees: ${escapeHtml(fmtUsd(fin.otherRev))}${
           state.cbuRate
-            ? ` · ЦБУ: 1$ = ${state.cbuRate.rate.toLocaleString("en-US")} UZS (${state.cbuRate.date})`
+            ? ` · CBU: 1$ = ${state.cbuRate.rate.toLocaleString("en-US")} UZS (${state.cbuRate.date})`
             : ""
         }
       </div>
@@ -3514,7 +3523,7 @@
   const MATRIX_COLUMNS = [
     { key: "rbd", label: "RBD" },
     { key: "rank", label: "Rank" },
-    { key: "status", label: "Статус" },
+    { key: "status", label: "Status" },
     { key: "counts", label: "AU / OPN / BKD" },
     { key: "ow_base", label: "OW Base" },
     { key: "ow_optimal", label: "OW Optimal" },
@@ -3522,7 +3531,7 @@
     { key: "rt_base", label: "RT Base" },
     { key: "rt_optimal", label: "RT Optimal" },
     { key: "rt_comfort", label: "RT Comfort" },
-    { key: "other", label: "Прочие" },
+    { key: "other", label: "Other" },
     { key: "apRule", label: "AP / Rule" },
   ];
 
@@ -3632,19 +3641,19 @@
       flightParts.push(`LF ${lfPct}% (${model.totalBooked}/${model.totalCapacity})`);
     }
     const flightLabel =
-      flightParts.length > 0 ? flightParts.join(" · ") : "Ожидание данных рейса…";
+      flightParts.length > 0 ? flightParts.join(" · ") : "Waiting for flight data…";
 
     if (state.settings.dockCollapsed) {
       ui.dock.hidden = true;
       ui.miniBtn.hidden = false;
       const minText =
         model.cheapestOpenRbd && model.cheapestOpenRbd.minActiveFare
-          ? ` · мин. ${model.cheapestOpenRbd.rbd} ${formatMoney(
+          ? ` · min ${model.cheapestOpenRbd.rbd} ${formatMoney(
               model.cheapestOpenRbd.minActiveFare.totalAmount,
               model.cheapestOpenRbd.minActiveFare.currencyCode
             )}`
           : "";
-      ui.miniBtn.textContent = `RBD Цены: ${fltNo || model.routeKey}${minText} ▴`;
+      ui.miniBtn.textContent = `RBD Prices: ${fltNo || model.routeKey}${minText} ▴`;
       return;
     }
 
@@ -3657,13 +3666,13 @@
 
     if (state.loadingFares && !state.faresBySeg) {
       ui.minOpenPill.className = "avtra-status-pill is-muted";
-      ui.minOpenPill.textContent = "Загрузка тарифов…";
+      ui.minOpenPill.textContent = "Loading fares…";
     } else if (state.lastFareError && !state.faresBySeg) {
       ui.minOpenPill.className = "avtra-status-pill is-muted";
-      ui.minOpenPill.textContent = `Тарифы: ${state.lastFareError}`;
+      ui.minOpenPill.textContent = `Fares: ${state.lastFareError}`;
     } else if (model.cheapestOpenRbd && model.cheapestOpenRbd.minActiveFare) {
       const mf = model.cheapestOpenRbd.minActiveFare;
-      let label = `Мин. OPN: ${model.cheapestOpenRbd.rbd} — ${formatMoney(
+      let label = `Min OPN: ${model.cheapestOpenRbd.rbd} — ${formatMoney(
         mf.totalAmount,
         mf.currencyCode
       )}`;
@@ -3674,11 +3683,11 @@
       ui.minOpenPill.textContent = label;
     } else if (!state.flightId) {
       ui.minOpenPill.className = "avtra-status-pill is-muted";
-      ui.minOpenPill.textContent = "Нажмите ↻ у рейса или кликните $";
+      ui.minOpenPill.textContent = "Click flight ↻ or $ icon";
     } else {
       ui.minOpenPill.className = "avtra-status-pill is-muted";
       ui.minOpenPill.textContent =
-        model.rawFaresCount > 0 ? "Нет открытых RBD по фильтру" : "Тарифы не найдены";
+        model.rawFaresCount > 0 ? "No open RBDs match filter" : "No fares found";
     }
 
     const segKeys =
@@ -3705,7 +3714,7 @@
     ui.matrixHeadRow.innerHTML = MATRIX_COLUMNS.map((c) => {
       const isSorted = state.matrixSort.col === c.key;
       const arrow = isSorted ? (state.matrixSort.dir === "asc" ? " ▲" : " ▼") : "";
-      return `<th data-sort-col="${escapeHtml(c.key)}" title="Сортировать по ${escapeHtml(
+      return `<th data-sort-col="${escapeHtml(c.key)}" title="Sort by ${escapeHtml(
         c.label
       )}">${escapeHtml(c.label + arrow)}</th>`;
     }).join("");
@@ -3726,10 +3735,10 @@
     const entries = getSortedMatrixEntries(model);
     const rateNote =
       state.cbuRate && state.cbuRate.rate
-        ? ` · ЦБУ: 1$ = ${state.cbuRate.rate.toLocaleString("en-US")} UZS (${state.cbuRate.date})`
+        ? ` · CBU: 1$ = ${state.cbuRate.rate.toLocaleString("en-US")} UZS (${state.cbuRate.date})`
         : "";
-    ui.matrixMeta.textContent = `Классов: ${entries.length} · Тарифов: ${model.rawFaresCount} · Таксы ${
-      model.routeKey || "по умолч."
+    ui.matrixMeta.textContent = `Classes: ${entries.length} · Fares: ${model.rawFaresCount} · Taxes ${
+      model.routeKey || "default"
     }: OW +$${model.taxes.ow} / RT +$${model.taxes.rt}${rateNote}`;
 
     const showUzs = !!state.settings.showUzs;
@@ -3747,7 +3756,7 @@
         let statusHtml = "";
         if (!entry.inInventory) {
           statusHtml =
-            '<span class="avtra-st-badge avtra-st-na" title="Тариф есть на маршруте, но RBD отсутствует в компоновке рейса">N/A</span>';
+            '<span class="avtra-st-badge avtra-st-na" title="Fare exists on route, but RBD is not configured on this aircraft">N/A</span>';
         } else if (entry.isOpen) {
           statusHtml = '<span class="avtra-st-badge avtra-st-open">OPN</span>';
         } else {
@@ -3802,7 +3811,7 @@
 
     const invInfo = entry.inInventory
       ? `Rank ${entry.rank} · ${entry.isOpen ? "OPEN" : "CLOSED"} · AU ${entry.au} / OPN ${entry.opn} / BKD ${entry.bkd}`
-      : "Нет в кабине текущего ВС";
+      : "Not configured in aircraft cabin";
 
     if (entry.allFares.length === 0) {
       return `
@@ -3812,8 +3821,8 @@
         </div>
         <div class="avtra-tip-note">${
           state.faresBySeg
-            ? `Для RBD ${escapeHtml(entry.rbd)} тарифы в /faredetail отсутствуют.`
-            : "Тарифы ещё не загружены (откройте рейс заново или кликните по значку $ / ↻)."
+            ? `No fares found for RBD ${escapeHtml(entry.rbd)} in /faredetail.`
+            : "Fares not loaded yet (re-open flight or click $ / ↻)."
         }</div>
       `;
     }
@@ -3828,7 +3837,7 @@
         const uzsPart = f.uzsTotal !== null ? ` (${formatUzs(f.uzsTotal, true)})` : "";
         const stay = [f.minStayFormatted, f.maxStayFormatted].filter(Boolean).join("/") || "—";
         const agentInfo =
-          f.agentPermitted === "Y" ? `Да${f.agentIDs ? ` [${f.agentIDs}]` : ""}` : "—";
+          f.agentPermitted === "Y" ? `Yes${f.agentIDs ? ` [${f.agentIDs}]` : ""}` : "—";
         return `
           <tr class="${f.passFilters ? "" : "is-filtered"}">
             <td>${escapeHtml(f.owrtLabel)}</td>
@@ -3851,28 +3860,28 @@
 
     return `
       <div class="avtra-tip-hdr">
-        <span>RBD ${escapeHtml(entry.rbd)} — Все тарифы (${entry.allFares.length})</span>
+        <span>RBD ${escapeHtml(entry.rbd)} — All Fares (${entry.allFares.length})</span>
         <span class="avtra-tip-sub">${escapeHtml(invInfo)}</span>
       </div>
       <table class="avtra-tip-table">
         <thead>
           <tr>
-            <th>Тип</th>
+            <th>Type</th>
             <th>FareClass</th>
-            <th>База + Таксы = Итог</th>
+            <th>Base + Taxes = Total</th>
             <th>AP</th>
             <th>Stay</th>
             <th>Rule</th>
-            <th>Агент</th>
-            <th>Каналы</th>
+            <th>Agent</th>
+            <th>Channels</th>
           </tr>
         </thead>
         <tbody>${rowsHtml}</tbody>
       </table>
-      <div class="avtra-tip-note">Маршрут ${escapeHtml(model.routeKey)} · Таксы OW +$${
+      <div class="avtra-tip-note">Route ${escapeHtml(model.routeKey)} · Taxes OW +$${
         model.taxes.ow
       } / RT +$${model.taxes.rt}${
-        state.cbuRate ? ` · Курс ЦБУ: ${state.cbuRate.rate.toLocaleString("en-US")} UZS` : ""
+        state.cbuRate ? ` · CBU Rate: ${state.cbuRate.rate.toLocaleString("en-US")} UZS` : ""
       }</div>
     `;
   }
@@ -3975,7 +3984,7 @@
 
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(tsv).then(
-        () => flashBtn("Скопировано ✓"),
+        () => flashBtn("Copied ✓"),
         () => fallbackCopyText(tsv, flashBtn)
       );
     } else {
@@ -3992,9 +4001,9 @@
     ta.select();
     try {
       document.execCommand("copy");
-      cb("Скопировано ✓");
+      cb("Copied ✓");
     } catch (_e) {
-      cb("Ошибка копирования");
+      cb("Copy failed");
     }
     ta.remove();
   }
@@ -4015,25 +4024,90 @@
     });
   }
 
+  function isExcludedFromSearchTable(el) {
+    if (!el) return true;
+    if (el.id === GRID_ID || el.id === LEG_VIEW_GRID_ID) return true;
+    return !!el.closest(
+      `#${GBOX_ID}, #gbox_tblLegAllocations, #gview_tblLegAllocations, #IAL_DivLegAllocations, #IAL_DivCabinRBDAllocations, #IAL_DivCabinRBDNestingGrid, #IAL_DivHistory, .ui-dialog, .modal, #avtra-rbd-dock, #avtra-analytics-row`
+    );
+  }
+
+  function isSearchHeaderRow(tr) {
+    if (!tr) return false;
+    const txt = (tr.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+    return (
+      txt.includes("load factor") &&
+      (txt.includes("authorised") || txt.includes("cabin class") || txt.includes("pfs status"))
+    );
+  }
+
   function findSearchFlightsGrid() {
-    let table = document.getElementById(SEARCH_GRID_ID);
-    if (!table) {
-      const candidates = document.querySelectorAll("table.ui-jqgrid-btable");
-      for (let i = 0; i < candidates.length; i++) {
-        const t = candidates[i];
-        if (t.id === GRID_ID) continue;
-        const gv = t.closest(".ui-jqgrid-view");
-        const hdr = (gv && gv.querySelector(".ui-jqgrid-hdiv")?.textContent || "").toLowerCase();
-        if (hdr.includes("load factor") && hdr.includes("authorised")) {
-          table = t;
-          break;
+    // Never match anything while inside View (#gbox_tblrbdAllocations visible)
+    const detailGbox = document.getElementById(GBOX_ID);
+    if (detailGbox && isElementVisible(detailGbox)) {
+      return null;
+    }
+
+    const tables = document.querySelectorAll("table");
+    for (let i = 0; i < tables.length; i++) {
+      const t = tables[i];
+      if (isExcludedFromSearchTable(t) || !isElementVisible(t)) continue;
+
+      // Check header rows in this table (either thead tr or top tr with th)
+      const candidateHdrRows = t.tHead
+        ? Array.from(t.tHead.rows)
+        : t.rows && t.rows.length > 0
+          ? [t.rows[0]]
+          : [];
+      const labelRow = candidateHdrRows.find(isSearchHeaderRow);
+      if (!labelRow) continue;
+
+      // Case A: Single HTML <table> containing both header and flight rows
+      const ownBodyRows = Array.from(t.querySelectorAll("tbody tr")).filter(
+        (tr) =>
+          tr !== labelRow &&
+          !tr.classList.contains("jqgfirstrow") &&
+          tr.querySelectorAll("td").length >= 4
+      );
+      if (ownBodyRows.length > 0) {
+        return {
+          htable: t,
+          btable: t,
+          labelRow,
+          headerRows: candidateHdrRows,
+          dataRows: ownBodyRows,
+          isSplitGrid: false,
+        };
+      }
+
+      // Case B: Split header/body table (jqGrid / DataTables / Kendo)
+      const wrapper =
+        t.closest(".ui-jqgrid-view, .dataTables_wrapper, .k-grid") ||
+        (t.parentElement && t.parentElement.parentElement);
+      if (wrapper) {
+        const innerTables = wrapper.querySelectorAll("table");
+        for (let j = 0; j < innerTables.length; j++) {
+          const bt = innerTables[j];
+          if (bt === t || isExcludedFromSearchTable(bt)) continue;
+          const bodyRows = Array.from(bt.querySelectorAll("tbody tr")).filter(
+            (tr) =>
+              !tr.classList.contains("jqgfirstrow") && tr.querySelectorAll("td").length >= 4
+          );
+          if (bodyRows.length > 0) {
+            return {
+              htable: t,
+              btable: bt,
+              labelRow,
+              headerRows: candidateHdrRows,
+              dataRows: bodyRows,
+              isSplitGrid: true,
+            };
+          }
         }
       }
     }
-    if (!table) return { table: null, gview: null, gbox: null };
-    const gview = table.closest(".ui-jqgrid-view");
-    const gbox = table.closest(".ui-jqgrid");
-    return { table, gview, gbox };
+
+    return null;
   }
 
   function parseFlightCellMeta(tr) {
@@ -4207,13 +4281,13 @@
         })
         .then((json) => {
           if (!json || json.success === false || !Array.isArray(json.result)) {
-            throw new Error((json && json.message) || "Ошибка ответа");
+            throw new Error((json && json.message) || "Invalid response");
           }
           handleFinancialPayload(json, { flightID: fid });
           return json.result;
         })
         .catch((err) => {
-          state.searchFinErrors.set(fid, (err && err.message) || "Ошибка");
+          state.searchFinErrors.set(fid, (err && err.message) || "Error");
           scheduleRender(30);
           return null;
         })
@@ -4246,19 +4320,91 @@
     pumpSearchFinQueue();
   }
 
-  function removeSearchRevenueColumn(table, gview) {
-    const scope = gview || table || document;
+  function removeSearchRevenueColumn(scopeEl) {
+    const scope = scopeEl || document;
     scope
       .querySelectorAll(".avtra-search-rev-th, .avtra-search-rev-firsttd, .avtra-search-rev-td")
       .forEach((el) => el.remove());
-    scope.querySelectorAll("[data-avtra-search-rev]").forEach((el) => {
+    scope.querySelectorAll("[data-avtra-orig-sw]").forEach((el) => {
+      const orig = el.getAttribute("data-avtra-orig-sw");
+      if (orig) el.style.width = orig;
+      else el.style.removeProperty("width");
+      el.removeAttribute("data-avtra-orig-sw");
+      el.removeAttribute("data-avtra-orig-px");
+    });
+    scope.querySelectorAll("[data-avtra-search-rev], [data-avtra-search-rev-split]").forEach((el) => {
       el.removeAttribute("data-avtra-search-rev");
+      el.removeAttribute("data-avtra-search-rev-split");
+    });
+  }
+
+  // Fits all native columns + Revenue ($) strictly inside 100% width so no horizontal scroll hides Revenue ($)
+  function fitSearchTableWidths(htable, btable, labelRow, revTh, isSplitGrid) {
+    const nativeThs = Array.from(labelRow.children).filter(
+      (el) => el.tagName === "TH" && !el.classList.contains("avtra-search-rev-th")
+    );
+    if (nativeThs.length === 0) return;
+
+    // Capture original native widths once before scaling
+    let totalNativePx = 0;
+    nativeThs.forEach((th) => {
+      if (!th.hasAttribute("data-avtra-orig-px")) {
+        th.setAttribute("data-avtra-orig-sw", th.style.width || "");
+        const measured = Math.max(36, Math.round(th.getBoundingClientRect().width) || 90);
+        th.setAttribute("data-avtra-orig-px", String(measured));
+      }
+      totalNativePx += Number(th.getAttribute("data-avtra-orig-px")) || 90;
+    });
+
+    if (totalNativePx <= 0) return;
+
+    // Reserve ~6.5% (capped 94-112px equivalent on standard screens) for Revenue ($)
+    const parentW =
+      (btable.parentElement && btable.parentElement.clientWidth) || window.innerWidth || 1366;
+    const revPct = Math.min(9.5, Math.max(5.8, (104 / Math.max(800, parentW)) * 100));
+    const nativeBudgetPct = 100 - revPct;
+
+    const firstRow = isSplitGrid ? btable.querySelector("tbody tr.jqgfirstrow") : null;
+    const colEls = Array.from(htable.querySelectorAll("colgroup col"));
+
+    nativeThs.forEach((th, idx) => {
+      const origPx = Number(th.getAttribute("data-avtra-orig-px")) || 90;
+      const pctStr = `${((origPx / totalNativePx) * nativeBudgetPct).toFixed(3)}%`;
+      th.style.width = pctStr;
+      if (firstRow && firstRow.cells[idx]) {
+        const ftd = firstRow.cells[idx];
+        if (!ftd.hasAttribute("data-avtra-orig-sw")) {
+          ftd.setAttribute("data-avtra-orig-sw", ftd.style.width || "");
+        }
+        ftd.style.width = pctStr;
+      }
+      if (colEls[idx]) {
+        if (!colEls[idx].hasAttribute("data-avtra-orig-sw")) {
+          colEls[idx].setAttribute("data-avtra-orig-sw", colEls[idx].style.width || "");
+        }
+        colEls[idx].style.width = pctStr;
+      }
+    });
+
+    const revPctStr = `${revPct.toFixed(3)}%`;
+    if (revTh) revTh.style.width = revPctStr;
+    if (firstRow) {
+      const revFirstTd = firstRow.querySelector("td.avtra-search-rev-firsttd");
+      if (revFirstTd) revFirstTd.style.width = revPctStr;
+    }
+
+    // Remove any fixed pixel width on table elements so CSS width: 100% takes full effect
+    [htable, btable].forEach((tbl) => {
+      if (!tbl.hasAttribute("data-avtra-orig-sw")) {
+        tbl.setAttribute("data-avtra-orig-sw", tbl.style.width || "");
+      }
+      tbl.setAttribute("data-avtra-search-rev", "1");
     });
   }
 
   function formatSearchRevenueCellHtml(fid, routeKey) {
     if (!fid) {
-      return '<span class="avtra-srev-loading" title="Ожидание ID рейса">—</span>';
+      return '<span class="avtra-srev-loading" title="Waiting for flight ID">—</span>';
     }
     const cached = financialCache.get(fid);
     if (cached && Array.isArray(cached.rows)) {
@@ -4270,9 +4416,9 @@
         const usdStr = `$${fin.totalUsdFloor.toLocaleString("en-US")}`;
         let subStr = "";
         if (fin.seatsForAvg > 0 && fin.avgUsdFloor !== null) {
-          subStr = `${fin.seatsForAvg} бил. · ~$${fin.avgUsdFloor.toLocaleString("en-US")}`;
+          subStr = `${fin.seatsForAvg} pax · ~$${fin.avgUsdFloor.toLocaleString("en-US")}`;
         } else if (fin.otherRev > 0) {
-          subStr = "штрафы/сборы";
+          subStr = "fees/other";
         }
         return `<div class="avtra-srev-wrap"><span class="avtra-srev-pill">≈ ${escapeHtml(
           usdStr
@@ -4288,78 +4434,103 @@
     }
 
     if (state.searchFinErrors.has(fid)) {
-      return '<span class="avtra-srev-err" title="Кликните, чтобы повторить запрос">↻ ошибка</span>';
+      return '<span class="avtra-srev-err" title="Click to retry">↻ retry</span>';
     }
     return '<span class="avtra-srev-loading">···</span>';
   }
 
   function renderSearchRevenueColumn() {
-    const { table, gview, gbox } = findSearchFlightsGrid();
-    if (!table || !gview) return;
+    // Always ensure View's Segment/Leg table (#tblLegAllocations) NEVER has Search Revenue cells
+    const legViewBox =
+      document.getElementById("IAL_DivLegAllocations") ||
+      document.getElementById("gview_tblLegAllocations");
+    if (legViewBox && legViewBox.querySelector(".avtra-search-rev-th, .avtra-search-rev-td")) {
+      removeSearchRevenueColumn(legViewBox);
+    }
 
     if (!isSearchRevenueEnabled()) {
-      removeSearchRevenueColumn(table, gview);
+      removeSearchRevenueColumn(document);
       return;
     }
 
-    if (gbox && !isElementVisible(gbox)) return;
+    const found = findSearchFlightsGrid();
+    if (!found) return;
 
-    const htable = gview.querySelector("table.ui-jqgrid-htable");
-    const labelRow = htable && htable.querySelector("thead tr.ui-jqgrid-labels");
-    if (!htable || !labelRow) return;
-
-    const dataRows = table.querySelectorAll("tbody tr.jqgrow");
+    const { htable, btable, labelRow, headerRows, dataRows, isSplitGrid } = found;
     if (dataRows.length === 0) return;
 
     ensureTooltipMounted();
     ensureCbuRateLoaded();
 
-    htable.setAttribute("data-avtra-search-rev", "1");
-    table.setAttribute("data-avtra-search-rev", "1");
-
-    // 1. Header <th> on label row (and any auxiliary header rows)
-    const headerRows = htable.querySelectorAll("thead tr");
+    // 1. Header <th> right after Load Factor
+    let mainRevTh = null;
     headerRows.forEach((tr) => {
       let th = tr.querySelector("th.avtra-search-rev-th");
       if (!th) {
         th = document.createElement("th");
         th.setAttribute("role", "columnheader");
-        th.className = "ui-state-default ui-th-column ui-th-ltr avtra-search-rev-th";
-        th.style.width = `${SEARCH_REV_COL_WIDTH}px`;
+        const refTh = tr.querySelector("th:last-of-type");
+        const baseCls = refTh ? refTh.className.replace(/\bavtra-\S+/g, "").trim() : "";
+        th.className = `${baseCls} avtra-search-rev-th`.trim();
         if (tr === labelRow) {
-          th.id = `${table.id || SEARCH_GRID_ID}_avtraRevenue`;
-          th.title = "Выручка рейса в USD по курсу ЦБУ (клик по ячейке — обновить)";
-          th.innerHTML = '<div class="ui-jqgrid-sortable">Revenue ($)</div>';
+          th.id = `${btable.id || "searchFlights"}_avtraRevenue`;
+          th.title = "Flight revenue in USD at CBU rate (click cell to refresh)";
+          th.innerHTML = isSplitGrid
+            ? '<div class="ui-jqgrid-sortable">Revenue ($)</div>'
+            : "Revenue ($)";
         }
         tr.appendChild(th);
       }
+      if (tr === labelRow) mainRevTh = th;
     });
 
-    // 2. Hidden jqGrid column-width sizing cell in tr.jqgfirstrow
-    const firstRow = table.querySelector("tbody tr.jqgfirstrow");
-    if (firstRow) {
-      let firstTd = firstRow.querySelector("td.avtra-search-rev-firsttd");
-      if (!firstTd) {
-        firstTd = document.createElement("td");
-        firstTd.setAttribute("role", "gridcell");
-        firstTd.className = "avtra-search-rev-firsttd";
-        firstTd.style.height = "0px";
-        firstTd.style.width = `${SEARCH_REV_COL_WIDTH}px`;
-        firstRow.appendChild(firstTd);
+    // 2. Hidden jqGrid column-width sizing cell in tr.jqgfirstrow (if split jqGrid)
+    if (isSplitGrid) {
+      const firstRow = btable.querySelector("tbody tr.jqgfirstrow");
+      if (firstRow) {
+        let firstTd = firstRow.querySelector("td.avtra-search-rev-firsttd");
+        if (!firstTd) {
+          firstTd = document.createElement("td");
+          firstTd.setAttribute("role", "gridcell");
+          firstTd.className = "avtra-search-rev-firsttd";
+          firstTd.style.height = "0px";
+          firstRow.appendChild(firstTd);
+        }
       }
     }
 
-    // 3. Data cells for each flight row (appended at end so native colModel indices stay intact)
-    const colDesc = `${table.id || SEARCH_GRID_ID}_avtraRevenue`;
-    dataRows.forEach((tr, idx) => {
-      const { fid, meta } = resolveSearchRowFlightId(table, tr, idx);
+    // Fit all columns (native + Revenue) cleanly inside 100% viewport width without horizontal scrollbar
+    fitSearchTableWidths(htable, btable, labelRow, mainRevTh, isSplitGrid);
+
+    // 3. Data cells for each flight row (matching Load Factor rowspan for multi-cabin flights like C+Y)
+    const colDesc = `${btable.id || "searchFlights"}_avtraRevenue`;
+    let skipRowspan = 0;
+    let logicalFlightIdx = 0;
+
+    dataRows.forEach((tr) => {
+      if (skipRowspan > 0) {
+        const extraTd = tr.querySelector("td.avtra-search-rev-td");
+        if (extraTd) extraTd.remove();
+        skipRowspan--;
+        return;
+      }
+
+      const nativeTds = Array.from(tr.cells).filter(
+        (c) => !c.classList.contains("avtra-search-rev-td")
+      );
+      const lastNativeTd = nativeTds[nativeTds.length - 1];
+      const span = Math.max(1, Number(lastNativeTd && lastNativeTd.rowSpan) || 1);
+      if (span > 1) skipRowspan = span - 1;
+
+      const { fid, meta } = resolveSearchRowFlightId(btable, tr, logicalFlightIdx);
+      logicalFlightIdx += span;
+
       let td = tr.querySelector("td.avtra-search-rev-td");
       if (!td) {
         td = document.createElement("td");
         td.setAttribute("role", "gridcell");
         td.setAttribute("aria-describedby", colDesc);
         td.className = "avtra-search-rev-td";
-        // Stop click/dblclick from bubbling into jqGrid's colModel[cellIndex] handler
         td.addEventListener("click", (ev) => {
           ev.stopPropagation();
           ev.preventDefault();
@@ -4375,6 +4546,10 @@
         tr.appendChild(td);
       } else if (tr.lastElementChild !== td) {
         tr.appendChild(td);
+      }
+
+      if (td.rowSpan !== span) {
+        td.rowSpan = span;
       }
 
       if (fid) {
@@ -4464,17 +4639,32 @@
       let relevant = false;
       for (let i = 0; i < mutations.length; i++) {
         const m = mutations[i];
-        if (isOwnElement(m.target)) continue;
+        if (isOwnElement(m.target) || isPopupOrOverlayNode(m.target)) continue;
         if (m.type === "childList") {
           const totalDelta = m.addedNodes.length + m.removedNodes.length;
-          if (totalDelta > 0 && isAllOwnNodes(m.addedNodes) && isAllOwnNodes(m.removedNodes)) {
-            continue;
+          if (totalDelta > 0) {
+            let allIgnored = true;
+            for (let j = 0; j < m.addedNodes.length; j++) {
+              if (!isOwnElement(m.addedNodes[j]) && !isPopupOrOverlayNode(m.addedNodes[j])) {
+                allIgnored = false;
+                break;
+              }
+            }
+            if (allIgnored) {
+              for (let j = 0; j < m.removedNodes.length; j++) {
+                if (!isOwnElement(m.removedNodes[j]) && !isPopupOrOverlayNode(m.removedNodes[j])) {
+                  allIgnored = false;
+                  break;
+                }
+              }
+            }
+            if (allIgnored) continue;
           }
           relevant = true;
           break;
         }
         if (m.type === "attributes") {
-          // Detect show/hide transitions on View/Search containers (e.g. clicking Back or Search breadcrumb)
+          // Detect show/hide transitions ONLY on View/Search containers (e.g. clicking Back or Search breadcrumb)
           const gbox = document.getElementById(GBOX_ID);
           const nowVisible = !!(gbox && isElementVisible(gbox));
           if (nowVisible !== lastGridVisible) {
@@ -4484,7 +4674,7 @@
           }
         }
       }
-      if (relevant) scheduleRender(80);
+      if (relevant) scheduleRender(90);
     });
     mo.observe(document.body, {
       childList: true,
@@ -4493,19 +4683,17 @@
       attributeFilter: ["style", "class"],
     });
 
-    if (typeof ResizeObserver !== "undefined") {
-      resizeObserver = new ResizeObserver(() => {
-        recalcAdaptiveLayout();
-      });
-      resizeObserver.observe(document.documentElement);
-    }
+    // Window resize only (no ResizeObserver on documentElement — eliminates scrollbar/height oscillation!)
     window.addEventListener(
       "resize",
       () => {
-        recalcAdaptiveLayout();
-        if (isSalesGraphEnabled() && !state.settings.salesGraphCollapsed) {
-          scheduleRender(120);
-        }
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+          recalcAdaptiveLayout();
+          if (isSalesGraphEnabled() && !state.settings.salesGraphCollapsed) {
+            scheduleRender(80);
+          }
+        }, 80);
       },
       { passive: true }
     );
@@ -4514,7 +4702,7 @@
       "change",
       (e) => {
         const t = e.target && e.target.nodeType === 1 ? e.target : null;
-        if (t && !isOwnElement(t) && t.closest(`#${GRID_ID}`)) {
+        if (t && !isOwnElement(t) && !isPopupOrOverlayNode(t) && t.closest(`#${GRID_ID}`)) {
           scheduleRender(25);
         }
       },
@@ -4525,11 +4713,15 @@
       "click",
       (e) => {
         const t = e.target && e.target.nodeType === 1 ? e.target : null;
-        if (!t || isOwnElement(t)) return;
-        if (t.closest("a, button, .ui-tabs-nav, .nav-tabs, li[role='tab'], .action, .ui-jqgrid-htable th")) {
+        if (!t || isOwnElement(t) || isPopupOrOverlayNode(t)) return;
+        // Only trigger layout recalc on actual tab/view navigation (NOT on $ popup, Edit, or row clicks!)
+        const isTabSwitch = !!t.closest(".ui-tabs-nav, .nav-tabs, li[role='tab']");
+        const btnOrLink = t.closest("a, button, .action");
+        const txt = btnOrLink ? (btnOrLink.textContent || "").trim().toLowerCase() : "";
+        const isViewNav = txt === "back" || txt === "search" || txt === "inventory allocation";
+        if (isTabSwitch || isViewNav) {
           scheduleRender(60);
           setTimeout(recalcAdaptiveLayout, 220);
-          setTimeout(recalcAdaptiveLayout, 520);
         }
       },
       true
